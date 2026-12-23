@@ -97,17 +97,56 @@ H=64 时，网格为 `(4, 64, 1)`。每个线程块（CTA）负责一个头上�
 
 **问题出在最终指令排序。** 原版 LLIR 里，下一块的加载已经在第二组和第三组之间。LLVM 调度后，第一条 A 加载排到第 47 条 MFMA 后，剩余 9 条排到第 48 条后。下一轮很快就要用到这些数据，留给访存的重叠机会很少。
 
-[wide_ir](./bench.py#L26) 保留计算和加载顺序，在 LLIR 中插入两道边界。以下省略向量类型和 SSA 编号。
+### 手改 LLIR 加了哪些代码？
+
+H=64 时，[wide_ir](./bench.py#L26-L52) 对原版 LLIR 的修改是 **+5 行、−0 行**。新增 1 行调度边界声明，主循环和收尾各插入 2 次调用。原有的计算和加载都保留在原位。下面保留实测的 SSA 编号，省略部分操作数和调试信息。
 
 ```diff
-  ; 第二组 QG @ h 结束，刚完成 MFMA #32
-+ call void @llvm.amdgcn.sched.barrier(i32 0)
-  ; 缩放累加结果，读取下一块的 g 和 A，准备当前块的 tril(A) 和 v
-+ call void @llvm.amdgcn.sched.barrier(i32 0)
-  ; 第三组 tril(A) @ v 开始，下一条是 MFMA #33
+--- h64-base.llir
++++ h64-wideIR.llir
+@@ 模块声明 @@
+ @global_smem = external addrspace(3) global [0 x i8], align 16
++declare void @llvm.amdgcn.sched.barrier(i32 immarg)
+
+@@ 主循环 · 计算当前块，同时预取下一块 @@
+   %818 = tail call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.bf16(...)   ; MFMA #32
++  call void @llvm.amdgcn.sched.barrier(i32 0)
+   %819 = shufflevector ...
+   %820 = fmul <2 x float> %363, %819   ; 缩放
+   ...                ; 预取 g、A，准备当前块输入
+   %1028 = shufflevector ...
++  call void @llvm.amdgcn.sched.barrier(i32 0)
+   %1029 = tail call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.bf16(...)  ; MFMA #33
+
+@@ 收尾 · 只计算最后一块，无需预取 @@
+   %1500 = tail call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.bf16(...)  ; MFMA #80
++  call void @llvm.amdgcn.sched.barrier(i32 0)
+   ...                ; 缩放，准备当前块输入
+   %1639 = shufflevector ...
++  call void @llvm.amdgcn.sched.barrier(i32 0)
+   %1640 = tail call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.bf16(...)  ; MFMA #81
 ```
 
-主循环和收尾部分各加两处。按整份 LLIR 的 MFMA 编号计，分别落在 #32 与 #33 之间、#80 与 #81 之间。收尾部分无需预取。H=32 只生成收尾部分，因此仅加两处。
+MFMA 编号按整份 LLIR 的出现顺序计算。H=32 只生成收尾部分，因此只需 1 行声明和 2 次调用。
+
+### 编译后，哪几条指令换了位置？
+
+下面按主循环的 MFMA 编号对齐两份汇编，将同类加载合并显示。`−` 标出原版的加载位置，`+` 标出 wideIR 的新位置。两版每轮都执行 **2 条 A 加载和 8 条 g 加载**。
+
+```diff
+--- h64-base.amdgcn
++++ h64-wideIR.amdgcn
+   v_mfma_f32_16x16x32_bf16 ...   ; #32，完成 QG @ h
++  buffer_load_dwordx4 ...        ; 下一块 A × 2
++  buffer_load_dwordx4 ...        ; 下一块 g × 8
+   v_mfma_f32_16x16x32_bf16 ...   ; #33，开始 tril(A) @ v
+   ...
+   v_mfma_f32_16x16x32_bf16 ...   ; #47
+-  buffer_load_dwordx4 ...        ; 下一块 A × 1
+   v_mfma_f32_16x16x32_bf16 ...   ; #48
+-  buffer_load_dwordx4 ...        ; 下一块 A × 1
+-  buffer_load_dwordx4 ...        ; 下一块 g × 8
+```
 
 **收益与代价。** 优化后 10 条加载都在 #32 之后、#33 之前发出，当前块还剩 16 条 MFMA 可以与访存重叠。H=64 的 VGPR 用量从 142 增至 210，三个版本均无寄存器溢出，LDS 均为 151424 B。主循环的硬件同步指令 `s_barrier` 保持 3 条，`s_nop` 从 5 条增至 9 条。调度还改变了其他指令的位置，仅凭静态顺序无法把全部加速归因于这 10 条加载。
 
