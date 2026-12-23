@@ -1,0 +1,6 @@
+__pycache__/
+run/
+traces/
+*.llir
+*.hsaco
+*.s
