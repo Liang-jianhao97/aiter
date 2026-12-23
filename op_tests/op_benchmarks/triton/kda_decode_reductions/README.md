@@ -179,67 +179,172 @@ python3 summary.py --extra results/first_run.csv
 - **看同一种广播。** 在整份静态汇编中，带 `row_bcast:31` 的 DPP mov 从 18 条降到 0 条，DPP add 从 27 条增至 45 条。第 3.2 节处理的是前一步 `row_bcast:15` 的行掩码。
 - **看所有 DPP。** [ATT 动态统计](results/att.csv) 中，base → U 每 wave 的 DPP mov 从 573 降到 189，DPP add 从 225 增到 609，恰好一减一增各 384 条。计入打包加法和其他指令的变化后，VALU 净少 264 条。单独启用 U，耗时从 574.975 降到 555.297 µs，**降低 3.42%**。
 
-### 3.2 B · 合并行广播和加法
+### 3.2 B · 为什么放宽行掩码，反而能省掉搬运？
 
-**单独启用的中位数降低 2.911 µs，在 U 上启用降低 2.938 µs。** DPP 把一个 wave 分成 4 行，每行 16 个 lane。这里的行指硬件分组，与 State 的矩阵行是两个概念。
+3.1 从 `%2322` 开始。现在往前看一步，**lane 31 的 `[10, 20]` 和 lane 63 的 `[1, 2]` 是怎么算出来的？** 这一步用到了 `row_bcast:15`。对比已拆包的 U 与只多开广播优化的 UB，可以看清它为什么还能再省指令。
 
-![行末小计 a、b、c、d 在 lane 31 和 63 合并，最终只读 lane 63](figures/row-broadcast.svg)
+#### 从四个行末小计，算到 lane 63
 
-行内先经过 `row_shr:8/4/2/1` 得到四个小计。`row_bcast:15` 把 lane 15、47 的小计送到后面一行，lane 31 和 63 得到两份半和。随后 `row_bcast:31` 让 lane 63 加上 lane 31 的值，`readlane 63` 读出总和。
+一个 wave 有 64 个 lane，DPP 每 16 个 lane 分一行。这里的“行”指硬件分组。行内经过 `row_shr:8/4/2/1` 后，lane 15、31、47、63 各有一份小计。沿用 3.1 的两个 FP32 分量，图中只画最终结果依赖的路径。
 
-#### LLIR diff
+![四行小计先在 lane 31、63 合并，再由 lane 63 算出两项总和 11 和 22](figures/row-broadcast.svg)
+
+| 哪一步 | 谁在加 | 本地值 | 通过 DPP 读到的值 | 相加结果 |
+|---|---|---|---|---|
+| `row_bcast:15` | lane 31 | `[6, 12]` | lane 15 的 `[4, 8]` | `%2322 = [10, 20]` |
+| `row_bcast:15` | lane 63 | `[0.75, 1.5]` | lane 47 的 `[0.25, 0.5]` | `%2322 = [1, 2]` |
+| `row_bcast:31` | lane 63 | `[1, 2]` | lane 31 的 `[10, 20]` | `%2329 = [11, 22]` |
+
+`row_bcast:15` 为什么能读到 lane 47？因为每行有 16 个 lane，lane 47 是第 2 行末尾的第 15 号位置（`2 × 16 + 15`）。同一条广播同时完成 `15 → 31` 和 `47 → 63` 这两条依赖。
+
+#### 哪些值可以不保留？
+
+最终 `%2331` 和 `%2334` 只从 lane 63 读出 `%2329` 的两项。倒推一步，第二次广播只需要第一次相加后 lane 31 和 63 的结果。**lane 15 和 47 必须提供原来的小计，但没有人再读它们更新后的值。**
+
+| 第一次广播的目标行 | 第 0 行 | 第 1 行 | 第 2 行 | 第 3 行 |
+|---|---|---|---|---|
+| 行末 lane | 15 | 31 | 47 | 63 |
+| U 的 `0xa`（二进制 `1010`） | 保留旧值 | 更新 | 保留旧值 | 更新 |
+| UB 的 `0xf`（二进制 `1111`） | 允许更新 | 更新 | 允许更新 | 更新 |
+| 下一步读取的行末结果 | — | `[10, 20]` | — | `[1, 2]` |
+
+掩码的最低位控制第 0 行。放宽后，编译器不用为第 0、2 行保留旧值，就有机会把广播直接合进加法。若其他代码仍读取这些行的结果，这个改法就不成立。
+
+#### 实际 LLIR diff · U → UB
+
+`%2316`、`%2318` 是本地两个分量，`%2317`、`%2319` 分别是它们的广播结果。下面从 `U.llir` 和 `UB.llir` 摘出连续的一段，省略行尾的 `!dbg`。
 
 ```diff
+  %2316 = extractelement <2 x float> %2315, i64 0
 - %2317 = tail call float @llvm.amdgcn.update.dpp.f32(float %2316, float %2316, i32 322, i32 10, i32 15, i1 true)
 + %2317 = tail call float @llvm.amdgcn.update.dpp.f32(float poison, float %2316, i32 322, i32 15, i32 15, i1 true)
+  %2318 = extractelement <2 x float> %2315, i64 1
+- %2319 = tail call float @llvm.amdgcn.update.dpp.f32(float %2318, float %2318, i32 322, i32 10, i32 15, i1 true)
++ %2319 = tail call float @llvm.amdgcn.update.dpp.f32(float poison, float %2318, i32 322, i32 15, i32 15, i1 true)
+  %2320 = insertelement <2 x float> poison, float %2317, i64 0
+  %2321 = insertelement <2 x float> %2320, float %2319, i64 1
+  %u2322_a0 = extractelement <2 x float> %2321, i64 0
+  %u2322_a1 = extractelement <2 x float> %2321, i64 1
+  %u2322_b0 = extractelement <2 x float> %2315, i64 0
+  %u2322_b1 = extractelement <2 x float> %2315, i64 1
+  %u2322_s0 = fadd float %u2322_a0, %u2322_b0
+  %u2322_s1 = fadd float %u2322_a1, %u2322_b1
+  %u2322_v = insertelement <2 x float> poison, float %u2322_s0, i64 0
+  %2322 = insertelement <2 x float> %u2322_v, float %u2322_s1, i64 1
 ```
 
-`322` 表示 `row_bcast:15`。行掩码 `10 = 0xa` 仅更新第 1、3 行，原先第一个参数负责给第 0、2 行保留旧值。把行掩码改为 `15 = 0xf`，并把旧值设为 `poison`，便可以去掉保存旧值的复制。**前提是之后只消费 lane 31 和 63 构成的结果链。** 如果其他 lane 也要读旧值，就不能这样改。
+看 `%2317` 这一行就够了。第一个参数是未更新位置的旧值，改成 `poison` 表示不再依赖它。第二个参数 `%2316` 仍提供广播源。`322` 仍表示 `row_bcast:15`，紧随其后的行掩码从十进制 `10` 改成 `15`。两条 `fadd` 仍按分量相加。
 
-#### 汇编 diff 与 ATT
+#### 实际汇编 diff · 一个分量的第一次广播和加法从 3 条变成 1 条
+
+沿 `v93` 追踪一个分量。以下取自 `U.s` 与 `UB.s`，保留后续的第二次广播和读出作对照，略去等待与交错执行的其他指令。
 
 ```diff
-- v_mov_b32_dpp v19, v19 row_bcast:15 row_mask:0xa bank_mask:0xf bound_ctrl:1
-- v_add_f32_e32 v18, v18, v19
-+ v_add_f32_dpp v18, v18, v18 row_bcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_mov_b32_e32 v95, v93
+- v_mov_b32_dpp v95, v95 row_bcast:15 row_mask:0xa bank_mask:0xf bound_ctrl:1
+- v_add_f32_e32 v93, v95, v93
++ v_add_f32_dpp v93, v93, v93 row_bcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1
+  v_add_f32_dpp v93, v93, v93 row_bcast:31 row_mask:0xf bank_mask:0xf bound_ctrl:1
+  v_readlane_b32 s1, v93, 63
 ```
 
-| 对照 | 45 次广播中合进加法的次数 | 独立广播搬运还剩 | 普通 VGPR 复制减少 | VALU 减少 |
+U 先把 `v93` 复制到 `v95`，再对 `v95` 做部分行广播，最后与原来的 `v93` 相加。UB 让加法直接从上一行末尾取数，**同时省掉一条普通复制和一条 DPP 搬运**。3.1 展示的 `row_bcast:31` 在两个版本中完全一样。
+
+#### ATT 验证 · 为什么先拆包更有效？
+
+| 对照 | 45 次广播中合进加法的次数 | 独立广播搬运还剩 | 普通 VGPR 复制减少 | 每 wave 的 VALU 减少 |
 |---|---:|---:|---:|---:|
 | base → B | 27 | 18 | 45 | 72 |
 | U → UB | 45 | 0 | 45 | 90 |
 
-仅改 B 后仍有 18 处独立广播。U 解除限制后，B 的 45 次行广播全部能合进加法。45 个静态位置中，28 处对应[草稿间点积](kda_decode_mtp_gluon_kernels.py#L1401)，16 处对应 [Q/K 归一化](kda_decode_mtp_gluon_kernels.py#L498)，另 1 处的调试信息指向[循环初始化](kda_decode_mtp_gluon_kernels.py#L1289)。
+只改掩码时还有 18 次广播受打包加法限制。先拆包后，45 次广播全部合并，每 wave 少 `45 + 45 = 90` 条 VALU。[ATT 统计](results/att.csv) 记录了指令变化。独立计时中，U → UB 的耗时中位数从 555.297 降到 552.359 µs，省 2.938 µs（12/16 轮更快）。单独启用 B 省 2.911 µs，但仅 8/16 轮更快。
 
-### 3.3 X · 8-lane 归约少做一次重排
+45 个静态位置中，28 处对应[草稿间点积](kda_decode_mtp_gluon_kernels.py#L1401)，16 处对应 [Q/K 归一化](kda_decode_mtp_gluon_kernels.py#L498)，另 1 处的调试信息指向[循环初始化](kda_decode_mtp_gluon_kernels.py#L1289)。
 
-**单独启用省 8.694 µs，在 U 上启用省 2.598 µs。** 原来的首轮需要 `lane XOR 4`。硬件先在 8 个 lane 内镜像（XOR 7），再在 4 个 lane 内反转（XOR 3）。因为 `7 XOR 3 = 4`，两次操作才能得到所需的第一组伙伴。
+### 3.3 X · 换一个配对顺序，怎么就少了一次搬运？
 
-![把首轮 XOR 4 改成 XOR 7，下一轮 XOR 2，最后一轮 XOR 1，仍可得到八项和](figures/eight-lane.svg)
+**lane 0 第一轮可以直接和 lane 7 相加。** 原来为了和 lane 4 相加，硬件要先做一次 8-lane 镜像，再做一次 4-lane 反转。只要后两轮仍能收齐其余六个输入，就可以省下这次反转。这里比较 U 和 UX，两版都已拆包，只有 UX 改了配对顺序。
 
-**为什么仍然正确。** 直接让 lane 0 先和 7 相加，第二轮合入 2 和 5，第三轮合入 1、6、3、4。每个输入恰好出现一次。其他 lane 也满足这一点，因为 7、2、1 的八种子集异或值刚好覆盖 0 到 7。浮点加法顺序改变，结果可能有舍入差异。
+#### 从一行 State 的八个部分和开始
 
-#### LLIR diff
+计算 State 某一行与向量的点积时，K 维有 64 项。8 个 lane 各自先累加 8 项乘积，得到 8 个部分和。假设它们恰好是下面这些数。每个值都是不同的 2 的幂，方便检查有没有漏加或重复加。
+
+| lane 编号 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 本地部分和 `%709` | 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 |
+
+下图只画出最终流向 lane 0 的依赖。为让配对的两个输入相邻，左右两图的列顺序不同。按 `L0` 到 `L7` 的编号找同一个输入即可。
+
+![原树中 lane 0 依次得到 17、85、255，新树中依次得到 129、165、255](figures/eight-lane.svg)
+
+#### 第一轮 · lane 0 到底从谁取数？
+
+`XOR` 是按位异或，这里用它算**来源 lane 的编号**。例如 `0 XOR 7 = 7`，表示 lane 0 去读 lane 7 的值。对参与求和的浮点数仍然做加法。
+
+```text
+U   原来要读 lane 4
+    lane 4 的 16 ──镜像──→ lane 3 的临时值 16 ──四元反转──→ lane 0 算 1 + 16 = 17
+
+UX  现在直接读 lane 7
+    lane 7 的 128 ───────────────镜像并加法──────────────→ lane 0 算 1 + 128 = 129
+```
+
+为什么原路径会经过 lane 3？先做镜像，lane 3 读到 `3 XOR 7 = 4` 的值。再把每四个 lane 反转，lane 0 读到 `0 XOR 3 = 3` 的临时值。两步合起来就是 `0 XOR 3 XOR 7 = 4`。UX 保留镜像，直接用 lane 0 自己收到的 128。
+
+#### 后两轮 · 换了伙伴，为什么结果还是 255？
+
+每一轮都读取伙伴**上一轮的部分和**。例如 UX 的第二轮，lane 0 读到 lane 2 的 `4 + 32 = 36`，所以这一轮得到 `129 + 36 = 165`。
+
+| 跟踪 lane 0 | U · 原树 | UX · 新树 | 加法结果在 LLIR 中的位置 |
+|---|---|---|---|
+| 第一轮 | 读 lane 4，`1 + 16 = 17` | 读 lane 7，`1 + 128 = 129` | `%714` |
+| 第二轮，XOR 2 | 读 lane 2，`17 + 68 = 85` | 读 lane 2，`129 + 36 = 165` | `%u721_s0` |
+| 第三轮，XOR 1 | 读 lane 1，`85 + 170 = 255` | 读 lane 1，`165 + 90 = 255` | `%u745_s0` |
+
+新树最后合并的两组分别来自 `{0, 7, 2, 5}` 和 `{1, 6, 3, 4}`，八个输入恰好各出现一次。对任意起点，7、2、1 的八种子集异或值也恰好覆盖 0 到 7。本例的整数能用 FP32 精确表示。实际 KDA 中加法顺序改变，可能产生舍入差异。
+
+#### 实际 LLIR diff · U → UX
+
+从 `%709` 看到第二轮取数。`bitcast` 仅把同一组位换一种类型交给 DPP，数值没有被取整。下方只略去行尾的 `!dbg`。
 
 ```diff
+  %709 = fadd float %707, %708
+  %710 = bitcast float %709 to i32
   %711 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %710, i32 321, i32 15, i32 15, i1 true)
 - %712 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %711, i32 27, i32 15, i32 15, i1 true)
 + %712 = or i32 %711, 0
+  %713 = bitcast i32 %712 to float
+  %714 = fadd float %709, %713
+  %715 = bitcast float %714 to i32
+  %716 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %715, i32 78, i32 15, i32 15, i1 true)
+  %717 = bitcast i32 %716 to float
 ```
 
-`321` 是镜像，`27` 是四元反转。`or 0` 仅维持 LLVM 数字 SSA 编号，后端会消除它。后续两轮 XOR 2 和 XOR 1 保持不变。
+- `%711` 的控制码 `321` 执行 8-lane 镜像。两版的 lane 0 都拿到了 lane 7 的 128。
+- U 的 `%712` 用控制码 `27` 再做四元反转。lane 0 改用 lane 3 的 `%711`，即 16。UX 用 `or 0` 原样传递 128，保留 LLVM 数字编号，后端会消除这个恒等操作。
+- `%714` 把取回的数与本地 1 相加。后两轮仍由 `%716`（控制码 `78`）和 `%724`（控制码 `177`）分别取 XOR 2、XOR 1 的伙伴值。
 
-#### 汇编 diff 与 ATT
+#### 实际汇编 diff · 一条完整归约链从 4 条变成 3 条
+
+从 `U.s` 和 `UX.s` 各取一条以 `v30` 为起点的归约链，按实际顺序列出，省略其他行交错执行的指令。这里的 `v30` 是寄存器编号，每个 lane 都有自己的 `v30`。
 
 ```diff
-- v_mov_b32_dpp v39, v31 row_half_mirror row_mask:0xf bank_mask:0xf bound_ctrl:1
-- v_add_f32_dpp v31, v39, v31 quad_perm:[3,2,1,0] row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_mov_b32_dpp v38, v30 row_half_mirror row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_add_f32_dpp v30, v38, v30 quad_perm:[3,2,1,0] row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_add_f32_dpp v56, v30, v30 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_add_f32_dpp v47, v56, v56 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:1
 + v_add_f32_dpp v30, v30, v30 row_half_mirror row_mask:0xf bank_mask:0xf bound_ctrl:1
++ v_add_f32_dpp v54, v30, v30 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf bound_ctrl:1
++ v_add_f32_dpp v31, v54, v54 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf bound_ctrl:1
 ```
 
-上例取自 U 和 UBX。对比 U → UX，四元反转从 128 次降至 0，128 次镜像全部并入 DPP add。对比 base → X，同样省 128 条 DPP mov，但镜像中只有 64 次并进加法，另外 64 次仍然是独立搬运。
+这里最容易看错的是**消失的机器指令**。在 U 中，`row_half_mirror` 单独占一条 MOV，`quad_perm:[3,2,1,0]` 已经合进第一条 ADD。UX 去掉四元反转后，第一条 ADD 就能直接带镜像，临时寄存器 `v38` 和那条 MOV 一起省掉了。两版仍然各做三次加法。
 
-**为什么只改了 104 对指令，每个 wave 却少了 128 次重排？** 回放循环按 3 展开，LLIR 同时含主循环和余数路径。实际运行时接受了 7 个草稿，循环体会重复执行。
+#### ATT 验证 · 104 个静态改写点，为什么能省 128 次搬运？
+
+[每 wave 的动态统计](results/att.csv) 显示，U → UX 的四元反转从 128 次降到 0，128 次镜像全部合进加法。DPP mov 从 189 降至 61，DPP add 保持 609 条。耗时中位数从 555.297 降至 552.699 µs，省 2.598 µs（12/16 轮更快）。单独启用 X 时也少 128 条 DPP mov，耗时省 8.694 µs（16/16 轮更快），但只有 64 次镜像合进加法，另 64 次仍是独立搬运。
+
+回放循环按 3 展开，LLIR 同时包含主循环和余数路径。本例接受了 7 个草稿，32 个静态位置在运行中合计执行 56 次。其余两段执行次数与静态位置数相同。
 
 | 位置 | 静态改写点 | 动态执行次数 / wave |
 |---|---:|---:|

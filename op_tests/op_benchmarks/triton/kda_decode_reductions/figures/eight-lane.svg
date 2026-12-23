@@ -1,49 +1,156 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="430" viewBox="0 0 1100 430" role="img" aria-labelledby="heading desc">
-<title id="heading">8-lane 归约  /  第一轮换伙伴，最后仍覆盖全部 8 个 lane</title>
-<desc id="desc">新树用 XOR 7、2、1。lane 0 的最终和包含每个输入一次，浮点加法顺序发生变化。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="792" viewBox="0 0 1240 792" role="img" aria-labelledby="title desc">
+<title id="title">跟踪 lane 0 的三轮加法</title>
+<desc id="desc">两图的输入均为 1、2、4、8、16、32、64、128。原树中的 lane 0 依次得到 17、85、255。新树中的 lane 0 依次得到 129、165、255。</desc>
 <defs>
-<marker id="arrow" markerWidth="7" markerHeight="7" refX="6.2" refY="3" orient="auto">
-<path d="M0 0 L6.2 3 L0 6Z" fill="#435974"/>
-</marker>
+  <marker id="tip" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L6 3.5 L0 7Z" fill="#516784"/></marker>
+  <style>
+    text { font-family:"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif; text-anchor:middle; font-weight:600; fill:#142947 }
+    .mono { font-family:Consolas,"DejaVu Sans Mono",monospace }
+    .edge { fill:none; stroke:#516784; stroke-width:2.3; stroke-linecap:round; stroke-linejoin:round; marker-end:url(#tip) }
+  </style>
 </defs>
-<g font-family="Segoe UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
-<rect x="0" y="0" width="1100" height="430" rx="18" fill="#f7f9fd"/>
-<rect x="30" y="24" width="46" height="41" rx="10" fill="#142947"/>
-<text x="53" y="53" font-size="25" text-anchor="middle" fill="white" font-weight="600">X</text>
-<text x="93" y="54" font-size="26" text-anchor="start" fill="#142947" font-weight="700">8-lane 归约  /  第一轮换伙伴，最后仍覆盖全部 8 个 lane</text>
-<text x="44" y="108" font-size="21" text-anchor="start" fill="#a43e24" font-weight="600">原第一轮</text>
-<text x="44" y="167" font-size="21" text-anchor="start" fill="#066b56" font-weight="600">新第一轮</text>
-<rect x="208" y="76" width="216" height="46" rx="10" fill="#ffebdd"/>
-<text x="316" y="105.8" font-size="20" text-anchor="middle" fill="#a43e24" font-weight="600">镜像 · XOR 7</text>
-<path d="M434 99 L479 99" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
-<rect x="488" y="76" width="227" height="46" rx="10" fill="#ffebdd"/>
-<text x="601.5" y="105.8" font-size="20" text-anchor="middle" fill="#a43e24" font-weight="600">四元反转 · XOR 3</text>
-<path d="M725 99 L770 99" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
-<rect x="780" y="76" width="265" height="46" rx="10" fill="#e4ecff"/>
-<text x="912.5" y="105.8" font-size="20" text-anchor="middle" fill="#244cb6" font-weight="600">lane 0 取 lane 4</text>
-<rect x="208" y="136" width="216" height="46" rx="10" fill="#d7f5e9"/>
-<text x="316" y="165.8" font-size="20" text-anchor="middle" fill="#066b56" font-weight="600">镜像 · XOR 7</text>
-<path d="M434 159 L770 159" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
-<rect x="780" y="136" width="265" height="46" rx="10" fill="#d7f5e9"/>
-<text x="912.5" y="165.8" font-size="20" text-anchor="middle" fill="#066b56" font-weight="600">lane 0 取 lane 7</text>
-<path d="M36 203 L1064 203" fill="none" stroke="#dae3ee" stroke-width="2.5"/>
-<text x="45" y="244" font-size="21" text-anchor="start" fill="#142947" font-weight="600">新树的加法分组</text>
-<text x="45" y="289" font-size="19" text-anchor="start" fill="#435974" font-weight="600">第一轮</text>
-<text x="45" y="337" font-size="19" text-anchor="start" fill="#435974" font-weight="600">第二轮</text>
-<rect x="207" y="261" width="198" height="41" rx="10" fill="#d7f5e9"/>
-<text x="306" y="288.3" font-size="20" text-anchor="middle" fill="#066b56" font-weight="600">0 + 7</text>
-<rect x="420" y="261" width="198" height="41" rx="10" fill="#d7f5e9"/>
-<text x="519" y="288.3" font-size="20" text-anchor="middle" fill="#066b56" font-weight="600">2 + 5</text>
-<rect x="633" y="261" width="198" height="41" rx="10" fill="#e4ecff"/>
-<text x="732" y="288.3" font-size="20" text-anchor="middle" fill="#244cb6" font-weight="600">1 + 6</text>
-<rect x="846" y="261" width="198" height="41" rx="10" fill="#e4ecff"/>
-<text x="945" y="288.3" font-size="20" text-anchor="middle" fill="#244cb6" font-weight="600">3 + 4</text>
-<rect x="207" y="309" width="411" height="40" rx="10" fill="#066b56"/>
-<text x="412.5" y="335.8" font-size="20" text-anchor="middle" fill="white" font-weight="600">(0 + 7) + (2 + 5)</text>
-<rect x="633" y="309" width="411" height="40" rx="10" fill="#244cb6"/>
-<text x="838.5" y="335.8" font-size="20" text-anchor="middle" fill="white" font-weight="600">(1 + 6) + (3 + 4)</text>
-<text x="681" y="242" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">第三轮把两组相加</text>
-<rect x="28" y="363" width="1044" height="48" rx="10" fill="#e8eef8"/>
-<text x="550" y="394" font-size="20" text-anchor="middle" fill="#142947" font-weight="600">新树用 XOR 7、2、1。lane 0 的最终和包含每个输入一次，浮点加法顺序发生变化。</text>
-</g>
+<rect x="0" y="0" width="1240" height="792" rx="18" fill="#f7f9fd"/>
+<rect x="30" y="23" width="46" height="41" rx="10" fill="#142947"/>
+<text x="53" y="52" style="font-size:25px;fill:#ffffff;text-anchor:middle">X</text>
+<text x="94" y="53" style="font-size:26px;fill:#142947;text-anchor:start">跟踪 lane 0 的三轮加法</text>
+<text x="1203" y="51" style="font-size:19px;fill:#435974;text-anchor:end">L 表示 lane 编号 · 下方数字是该 lane 的值</text>
+
+<!-- U: pair with lane 4 using two permutations -->
+<rect x="28" y="85" width="582" height="633" rx="16" fill="#ffffff" stroke="#dce5f0"/>
+<rect x="42" y="99" width="554" height="80" rx="11" fill="#ffebdd"/>
+<text x="319" y="130" style="font-size:23px;fill:#993817;text-anchor:middle">U  ·  第 1 轮配对用 XOR 4</text>
+<text x="319" y="161" style="font-size:19px;fill:#993817;text-anchor:middle">镜像后再反转，取到 L4 的 16</text>
+<rect x="47" y="201" width="61" height="77" rx="8" fill="#e4ecff"/>
+<text x="77.5" y="229" class="mono" style="font-size:19px;fill:#244cb6;text-anchor:middle">L0</text>
+<text x="77.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">1</text>
+<rect x="116" y="201" width="61" height="77" rx="8" fill="#ffebdd"/>
+<text x="146.5" y="229" class="mono" style="font-size:19px;fill:#993817;text-anchor:middle">L4</text>
+<text x="146.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">16</text>
+<rect x="185" y="201" width="61" height="77" rx="8" fill="#e4ecff"/>
+<text x="215.5" y="229" class="mono" style="font-size:19px;fill:#244cb6;text-anchor:middle">L2</text>
+<text x="215.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">4</text>
+<rect x="254" y="201" width="61" height="77" rx="8" fill="#ffebdd"/>
+<text x="284.5" y="229" class="mono" style="font-size:19px;fill:#993817;text-anchor:middle">L6</text>
+<text x="284.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">64</text>
+<rect x="323" y="201" width="61" height="77" rx="8" fill="#e4ecff"/>
+<text x="353.5" y="229" class="mono" style="font-size:19px;fill:#244cb6;text-anchor:middle">L1</text>
+<text x="353.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">2</text>
+<rect x="392" y="201" width="61" height="77" rx="8" fill="#ffebdd"/>
+<text x="422.5" y="229" class="mono" style="font-size:19px;fill:#993817;text-anchor:middle">L5</text>
+<text x="422.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">32</text>
+<rect x="461" y="201" width="61" height="77" rx="8" fill="#e4ecff"/>
+<text x="491.5" y="229" class="mono" style="font-size:19px;fill:#244cb6;text-anchor:middle">L3</text>
+<text x="491.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">8</text>
+<rect x="530" y="201" width="61" height="77" rx="8" fill="#ffebdd"/>
+<text x="560.5" y="229" class="mono" style="font-size:19px;fill:#993817;text-anchor:middle">L7</text>
+<text x="560.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">128</text>
+<path class="edge" d="M77.5 280 L96 331"/>
+<path class="edge" d="M146.5 280 L128 331"/>
+<rect x="49" y="334" width="126" height="62" rx="11" fill="#e4ecff"/>
+<text x="112" y="358" class="mono" style="font-size:18px;fill:#244cb6;text-anchor:middle">L0</text>
+<text x="112" y="385" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">17</text>
+<path class="edge" d="M215.5 280 L234 331"/>
+<path class="edge" d="M284.5 280 L266 331"/>
+<rect x="187" y="334" width="126" height="62" rx="11" fill="#ffebdd"/>
+<text x="250" y="358" class="mono" style="font-size:18px;fill:#993817;text-anchor:middle">L2</text>
+<text x="250" y="385" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">68</text>
+<path class="edge" d="M353.5 280 L372 331"/>
+<path class="edge" d="M422.5 280 L404 331"/>
+<rect x="325" y="334" width="126" height="62" rx="11" fill="#e4ecff"/>
+<text x="388" y="358" class="mono" style="font-size:18px;fill:#244cb6;text-anchor:middle">L1</text>
+<text x="388" y="385" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">34</text>
+<path class="edge" d="M491.5 280 L510 331"/>
+<path class="edge" d="M560.5 280 L542 331"/>
+<rect x="463" y="334" width="126" height="62" rx="11" fill="#ffebdd"/>
+<text x="526" y="358" class="mono" style="font-size:18px;fill:#993817;text-anchor:middle">L3</text>
+<text x="526" y="385" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">136</text>
+<rect x="264" y="416" width="110" height="34" rx="17" fill="#eef3f8"/>
+<text x="319" y="440" class="mono" style="font-size:19px;fill:#435974;text-anchor:middle">XOR 2</text>
+<path class="edge" d="M112 398 L151 471"/>
+<path class="edge" d="M250 398 L211 471"/>
+<rect x="79.5" y="474" width="203" height="62" rx="11" fill="#e4ecff"/>
+<text x="181" y="498" class="mono" style="font-size:18px;fill:#244cb6;text-anchor:middle">L0</text>
+<text x="181" y="525" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">85</text>
+<path class="edge" d="M388 398 L427 471"/>
+<path class="edge" d="M526 398 L487 471"/>
+<rect x="355.5" y="474" width="203" height="62" rx="11" fill="#ffebdd"/>
+<text x="457" y="498" class="mono" style="font-size:18px;fill:#993817;text-anchor:middle">L1</text>
+<text x="457" y="525" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">170</text>
+<rect x="264" y="556" width="110" height="34" rx="17" fill="#eef3f8"/>
+<text x="319" y="580" class="mono" style="font-size:19px;fill:#435974;text-anchor:middle">XOR 1</text>
+<path class="edge" d="M181 538 L272 611"/>
+<path class="edge" d="M457 538 L366 611"/>
+<rect x="188" y="614" width="262" height="80" rx="11" fill="#142947"/>
+<text x="319" y="643" class="mono" style="font-size:20px;fill:#ffffff;text-anchor:middle">L0</text>
+<text x="319" y="678" class="mono" style="font-size:23px;fill:#ffffff;text-anchor:middle">85 + 170 = 255</text>
+
+<!-- UX: read lane 7 directly via half-mirror -->
+<rect x="630" y="85" width="582" height="633" rx="16" fill="#ffffff" stroke="#dce5f0"/>
+<rect x="644" y="99" width="554" height="80" rx="11" fill="#d7f5e9"/>
+<text x="921" y="130" style="font-size:23px;fill:#05674e;text-anchor:middle">UX  ·  第 1 轮配对用 XOR 7</text>
+<text x="921" y="161" style="font-size:19px;fill:#05674e;text-anchor:middle">一次镜像，直接取 L7 的 128</text>
+<rect x="649" y="201" width="61" height="77" rx="8" fill="#e4ecff"/>
+<text x="679.5" y="229" class="mono" style="font-size:19px;fill:#244cb6;text-anchor:middle">L0</text>
+<text x="679.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">1</text>
+<rect x="718" y="201" width="61" height="77" rx="8" fill="#d7f5e9"/>
+<text x="748.5" y="229" class="mono" style="font-size:19px;fill:#05674e;text-anchor:middle">L7</text>
+<text x="748.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">128</text>
+<rect x="787" y="201" width="61" height="77" rx="8" fill="#e4ecff"/>
+<text x="817.5" y="229" class="mono" style="font-size:19px;fill:#244cb6;text-anchor:middle">L2</text>
+<text x="817.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">4</text>
+<rect x="856" y="201" width="61" height="77" rx="8" fill="#d7f5e9"/>
+<text x="886.5" y="229" class="mono" style="font-size:19px;fill:#05674e;text-anchor:middle">L5</text>
+<text x="886.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">32</text>
+<rect x="925" y="201" width="61" height="77" rx="8" fill="#e4ecff"/>
+<text x="955.5" y="229" class="mono" style="font-size:19px;fill:#244cb6;text-anchor:middle">L1</text>
+<text x="955.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">2</text>
+<rect x="994" y="201" width="61" height="77" rx="8" fill="#d7f5e9"/>
+<text x="1024.5" y="229" class="mono" style="font-size:19px;fill:#05674e;text-anchor:middle">L6</text>
+<text x="1024.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">64</text>
+<rect x="1063" y="201" width="61" height="77" rx="8" fill="#e4ecff"/>
+<text x="1093.5" y="229" class="mono" style="font-size:19px;fill:#244cb6;text-anchor:middle">L3</text>
+<text x="1093.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">8</text>
+<rect x="1132" y="201" width="61" height="77" rx="8" fill="#d7f5e9"/>
+<text x="1162.5" y="229" class="mono" style="font-size:19px;fill:#05674e;text-anchor:middle">L4</text>
+<text x="1162.5" y="265" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">16</text>
+<path class="edge" d="M679.5 280 L698 331"/>
+<path class="edge" d="M748.5 280 L730 331"/>
+<rect x="651" y="334" width="126" height="62" rx="11" fill="#e4ecff"/>
+<text x="714" y="358" class="mono" style="font-size:18px;fill:#244cb6;text-anchor:middle">L0</text>
+<text x="714" y="385" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">129</text>
+<path class="edge" d="M817.5 280 L836 331"/>
+<path class="edge" d="M886.5 280 L868 331"/>
+<rect x="789" y="334" width="126" height="62" rx="11" fill="#d7f5e9"/>
+<text x="852" y="358" class="mono" style="font-size:18px;fill:#05674e;text-anchor:middle">L2</text>
+<text x="852" y="385" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">36</text>
+<path class="edge" d="M955.5 280 L974 331"/>
+<path class="edge" d="M1024.5 280 L1006 331"/>
+<rect x="927" y="334" width="126" height="62" rx="11" fill="#e4ecff"/>
+<text x="990" y="358" class="mono" style="font-size:18px;fill:#244cb6;text-anchor:middle">L1</text>
+<text x="990" y="385" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">66</text>
+<path class="edge" d="M1093.5 280 L1112 331"/>
+<path class="edge" d="M1162.5 280 L1144 331"/>
+<rect x="1065" y="334" width="126" height="62" rx="11" fill="#d7f5e9"/>
+<text x="1128" y="358" class="mono" style="font-size:18px;fill:#05674e;text-anchor:middle">L3</text>
+<text x="1128" y="385" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">24</text>
+<rect x="866" y="416" width="110" height="34" rx="17" fill="#eef3f8"/>
+<text x="921" y="440" class="mono" style="font-size:19px;fill:#435974;text-anchor:middle">XOR 2</text>
+<path class="edge" d="M714 398 L753 471"/>
+<path class="edge" d="M852 398 L813 471"/>
+<rect x="681.5" y="474" width="203" height="62" rx="11" fill="#e4ecff"/>
+<text x="783" y="498" class="mono" style="font-size:18px;fill:#244cb6;text-anchor:middle">L0</text>
+<text x="783" y="525" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">165</text>
+<path class="edge" d="M990 398 L1029 471"/>
+<path class="edge" d="M1128 398 L1089 471"/>
+<rect x="957.5" y="474" width="203" height="62" rx="11" fill="#d7f5e9"/>
+<text x="1059" y="498" class="mono" style="font-size:18px;fill:#05674e;text-anchor:middle">L1</text>
+<text x="1059" y="525" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">90</text>
+<rect x="866" y="556" width="110" height="34" rx="17" fill="#eef3f8"/>
+<text x="921" y="580" class="mono" style="font-size:19px;fill:#435974;text-anchor:middle">XOR 1</text>
+<path class="edge" d="M783 538 L874 611"/>
+<path class="edge" d="M1059 538 L968 611"/>
+<rect x="790" y="614" width="262" height="80" rx="11" fill="#142947"/>
+<text x="921" y="643" class="mono" style="font-size:20px;fill:#ffffff;text-anchor:middle">L0</text>
+<text x="921" y="678" class="mono" style="font-size:23px;fill:#ffffff;text-anchor:middle">165 + 90 = 255</text>
+<text x="620" y="763" style="font-size:21px;fill:#435974;text-anchor:middle">两边只调整了第 1 轮的配对。每棵树的八个输入各出现一次，整数示例的结果相同。</text>
 </svg>

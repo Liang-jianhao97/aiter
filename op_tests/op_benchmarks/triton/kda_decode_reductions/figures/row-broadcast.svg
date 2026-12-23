@@ -1,49 +1,69 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="438" viewBox="0 0 1100 438" role="img" aria-labelledby="heading desc">
-<title id="heading">部分行广播  /  沿着最终读出的 lane 63 往回看</title>
-<desc id="desc">灰色位置不会影响最终值。放宽第一步的行掩码后，广播可以和加法合并。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="684" viewBox="0 0 1100 684" role="img" aria-labelledby="title desc">
+<title id="title">四行的小计，如何汇到 lane 63？</title>
+<desc id="desc">行末的 lane 15、31、47、63 分别有 [4,8]、[6,12]、[0.25,0.5]、[0.75,1.5]。第一次广播得出 lane 31 的 [10,20] 和 lane 63 的 [1,2]，第二次广播得出 lane 63 的 [11,22]。</desc>
 <defs>
-<marker id="arrow" markerWidth="7" markerHeight="7" refX="6.2" refY="3" orient="auto">
-<path d="M0 0 L6.2 3 L0 6Z" fill="#435974"/>
-</marker>
+  <marker id="tip" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L6 3.5 L0 7Z" fill="#516784"/></marker>
+  <style>
+    text { font-family:"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif; text-anchor:middle; font-weight:600; fill:#142947 }
+    .mono { font-family:Consolas,"DejaVu Sans Mono",monospace }
+    .edge { fill:none; stroke:#516784; stroke-width:2.3; stroke-linecap:round; stroke-linejoin:round; marker-end:url(#tip) }
+  </style>
 </defs>
-<g font-family="Segoe UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
-<rect x="0" y="0" width="1100" height="438" rx="18" fill="#f7f9fd"/>
-<rect x="30" y="24" width="46" height="41" rx="10" fill="#142947"/>
-<text x="53" y="53" font-size="25" text-anchor="middle" fill="white" font-weight="600">B</text>
-<text x="93" y="54" font-size="26" text-anchor="start" fill="#142947" font-weight="700">部分行广播  /  沿着最终读出的 lane 63 往回看</text>
-<text x="354" y="104" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">lane 15</text>
-<rect x="269" y="118" width="170" height="45" rx="10" fill="#e4ecff"/>
-<text x="354" y="148.66" font-size="24" text-anchor="middle" fill="#244cb6" font-weight="600">a</text>
-<rect x="269" y="212" width="170" height="45" rx="10" fill="#edf2f7"/>
-<text x="354" y="240.28" font-size="17" text-anchor="middle" fill="#435974" font-weight="600">不再使用</text>
-<text x="556" y="104" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">lane 31</text>
-<rect x="471" y="118" width="170" height="45" rx="10" fill="#e4ecff"/>
-<text x="556" y="148.66" font-size="24" text-anchor="middle" fill="#244cb6" font-weight="600">b</text>
-<rect x="471" y="212" width="170" height="45" rx="10" fill="#d7f5e9"/>
-<text x="556" y="241.98" font-size="22" text-anchor="middle" fill="#066b56" font-weight="600">a + b</text>
-<path d="M566 167 L566 207" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
-<path d="M354 167 L519 207" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
-<text x="758" y="104" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">lane 47</text>
-<rect x="673" y="118" width="170" height="45" rx="10" fill="#e4ecff"/>
-<text x="758" y="148.66" font-size="24" text-anchor="middle" fill="#244cb6" font-weight="600">c</text>
-<rect x="673" y="212" width="170" height="45" rx="10" fill="#edf2f7"/>
-<text x="758" y="240.28" font-size="17" text-anchor="middle" fill="#435974" font-weight="600">不再使用</text>
-<text x="960" y="104" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">lane 63</text>
-<rect x="875" y="118" width="170" height="45" rx="10" fill="#e4ecff"/>
-<text x="960" y="148.66" font-size="24" text-anchor="middle" fill="#244cb6" font-weight="600">d</text>
-<rect x="875" y="212" width="170" height="45" rx="10" fill="#d7f5e9"/>
-<text x="960" y="241.98" font-size="22" text-anchor="middle" fill="#066b56" font-weight="600">c + d</text>
-<path d="M970 167 L970 207" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
-<path d="M758 167 L923 207" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
-<text x="43" y="148" font-size="20" text-anchor="start" fill="#142947" font-weight="600">行内小计</text>
-<text x="43" y="242" font-size="20" text-anchor="start" fill="#142947" font-weight="600">row_bcast:15</text>
-<text x="43" y="336" font-size="20" text-anchor="start" fill="#142947" font-weight="600">row_bcast:31</text>
-<path d="M556 262 L864 300" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
-<path d="M960 262 L960 300" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
-<rect x="780" y="305" width="267" height="46" rx="10" fill="#066b56"/>
-<text x="913.5" y="335.48" font-size="22" text-anchor="middle" fill="white" font-weight="600">(a + b) + (c + d)</text>
-<text x="456" y="336" font-size="20" text-anchor="middle" fill="#066b56" font-weight="600">只读 lane 63</text>
-<rect x="28" y="371" width="1044" height="48" rx="10" fill="#e8eef8"/>
-<text x="550" y="402" font-size="20" text-anchor="middle" fill="#142947" font-weight="600">灰色位置不会影响最终值。放宽第一步的行掩码后，广播可以和加法合并。</text>
-</g>
+<rect x="0" y="0" width="1100" height="684" rx="18" fill="#f7f9fd"/>
+<rect x="30" y="23" width="46" height="41" rx="10" fill="#142947"/>
+<text x="53" y="52" style="font-size:25px;fill:#ffffff;text-anchor:middle">B</text>
+<text x="94" y="53" style="font-size:26px;fill:#142947;text-anchor:start">四行的小计，如何汇到 lane 63？</text>
+<text x="1065" y="50" style="font-size:18px;fill:#435974;text-anchor:end">示例数值 · 每个 lane 两项</text>
+
+<!-- The four row endpoints are sources. The mask controls destinations. -->
+<rect x="28" y="84" width="1044" height="177" rx="13" fill="#ffffff" stroke="#dce5f0"/>
+<text x="163" y="116" style="font-size:18px;fill:#435974;text-anchor:middle">第 0 行 · lane 0–15</text>
+<rect x="49" y="135" width="228" height="101" rx="11" fill="#d7f5e9"/>
+<text x="163" y="168" style="font-size:21px;fill:#05674e;text-anchor:middle">lane 15</text>
+<text x="163" y="211" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">[4, 8]</text>
+<text x="421" y="116" style="font-size:18px;fill:#435974;text-anchor:middle">第 1 行 · lane 16–31</text>
+<rect x="307" y="135" width="228" height="101" rx="11" fill="#e4ecff"/>
+<text x="421" y="168" style="font-size:21px;fill:#244cb6;text-anchor:middle">lane 31</text>
+<text x="421" y="211" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">[6, 12]</text>
+<text x="679" y="116" style="font-size:18px;fill:#435974;text-anchor:middle">第 2 行 · lane 32–47</text>
+<rect x="565" y="135" width="228" height="101" rx="11" fill="#d7f5e9"/>
+<text x="679" y="168" style="font-size:21px;fill:#05674e;text-anchor:middle">lane 47</text>
+<text x="679" y="211" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">[0.25, 0.5]</text>
+<text x="937" y="116" style="font-size:18px;fill:#435974;text-anchor:middle">第 3 行 · lane 48–63</text>
+<rect x="823" y="135" width="228" height="101" rx="11" fill="#e4ecff"/>
+<text x="937" y="168" style="font-size:21px;fill:#244cb6;text-anchor:middle">lane 63</text>
+<text x="937" y="211" class="mono" style="font-size:23px;fill:#142947;text-anchor:middle">[0.75, 1.5]</text>
+<path class="edge" d="M163 236 L363 323"/>
+<path class="edge" d="M421 236 L421 323"/>
+<rect x="107.5" y="276" width="189" height="34" rx="16" fill="#ffebdd"/>
+<text x="202" y="299" class="mono" style="font-size:19px;fill:#993817;text-anchor:middle">row_bcast:15</text>
+<text x="435" y="294" style="font-size:17px;fill:#435974;text-anchor:start">本地</text>
+<path class="edge" d="M679 236 L879 323"/>
+<path class="edge" d="M937 236 L937 323"/>
+<rect x="623.5" y="276" width="189" height="34" rx="16" fill="#ffebdd"/>
+<text x="718" y="299" class="mono" style="font-size:19px;fill:#993817;text-anchor:middle">row_bcast:15</text>
+<text x="951" y="294" style="font-size:17px;fill:#435974;text-anchor:start">本地</text>
+
+<!-- Only the endpoint sums at lanes 31 and 63 feed the next stage. -->
+<text x="43" y="359" style="font-size:21px;fill:#142947;text-anchor:start">第一次相加</text>
+<text x="43" y="393" class="mono" style="font-size:21px;fill:#435974;text-anchor:start">%2322</text>
+<rect x="291" y="326" width="260" height="92" rx="11" fill="#05674e"/>
+<text x="421" y="358" style="font-size:21px;fill:#ffffff;text-anchor:middle">lane 31</text>
+<text x="421" y="395" class="mono" style="font-size:26px;fill:#ffffff;text-anchor:middle">[10, 20]</text>
+<rect x="807" y="326" width="260" height="92" rx="11" fill="#244cb6"/>
+<text x="937" y="358" style="font-size:21px;fill:#ffffff;text-anchor:middle">lane 63</text>
+<text x="937" y="395" class="mono" style="font-size:26px;fill:#ffffff;text-anchor:middle">[1, 2]</text>
+<path class="edge" d="M421 418 L826 495"/>
+<path class="edge" d="M937 418 L937 495"/>
+<rect x="502" y="439" width="204" height="35" rx="17" fill="#ffebdd"/>
+<text x="604" y="463" class="mono" style="font-size:19px;fill:#993817;text-anchor:middle">row_bcast:31</text>
+<text x="953" y="465" style="font-size:17px;fill:#435974;text-anchor:start">本地</text>
+<text x="43" y="535" style="font-size:21px;fill:#142947;text-anchor:start">第二次相加</text>
+<text x="43" y="568" class="mono" style="font-size:21px;fill:#435974;text-anchor:start">%2329</text>
+<text x="449" y="551" class="mono" style="font-size:26px;fill:#142947;text-anchor:middle">[10, 20] + [1, 2]</text>
+<rect x="695" y="498" width="370" height="91" rx="11" fill="#142947"/>
+<text x="880" y="531" style="font-size:21px;fill:#ffffff;text-anchor:middle">lane 63</text>
+<text x="880" y="567" class="mono" style="font-size:26px;fill:#ffffff;text-anchor:middle">[11, 22]</text>
+<rect x="28" y="612" width="1044" height="50" rx="11" fill="#e8eef8"/>
+<text x="550" y="644" style="font-size:19px;fill:#142947;text-anchor:middle">第一次广播只需第 1、3 行接收。第 0、2 行仍然提供数据，但它们的更新结果不会被读出。</text>
 </svg>
