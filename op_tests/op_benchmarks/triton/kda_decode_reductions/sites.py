@@ -10,7 +10,7 @@ from rewrite import REVIEWED, fingerprint
 
 
 def count_sites(src):
-    if fingerprint(src) != REVIEWED:
+    if fingerprint(src) not in REVIEWED:
         raise ValueError("Expected the reviewed, unmodified base.llir")
     nodes = dict(re.findall(r"^!(\d+) = (.*)$", src, re.M))
     result = Counter()

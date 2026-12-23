@@ -1,0 +1,43 @@
+{
+  "image_id": "sha256:ea70863ba9c16f94b6e6dc3f1ed0e46fc11c35c5a9f1949e9716733ba5af105e",
+  "python": "3.12",
+  "rocm": "7.2.4",
+  "torch_runtime": "2.10.0+rocm7.2.4.git3d3aa833",
+  "triton_commit": "24d5394ca085c75d7d19a6329ea144563474a4f9",
+  "wheel_urls": [
+    "https://pypi.amd.com/triton/release-1031/rocm-7.2.0/packages/triton/triton-3.9.0+amd.rocm7.2.0.git24d5394c-cp312-cp312-linux_x86_64.whl#sha256=a1c9b6e97d9b92e90ed0a5967a8a60566c555fdf7118a2c9f9d5d00a101155cb",
+    "https://pypi.amd.com/triton/release-1031/rocm-7.2.0/packages/triton-kernels/triton_kernels-1.0.0+amd.rocm7.2.0.git24d5394c-py3-none-any.whl#sha256=780f0af3de5e3b8df77de2034fd85a81dd35cf20e8e313faabf24f1e3a829786"
+  ],
+  "validation": "PASS",
+  "install_exit": 0,
+  "before": {
+    "versions": {
+      "triton": "3.8.0+amd.rocm7.2.0.git7cb7b059",
+      "triton_kernels": "1.0.0+amd.rocm7.2.0.git7cb7b059"
+    },
+    "runtime": "3.8.0",
+    "native_sha256": "934d1cd2340c86b344c61dd569c4ff1c8421d1fdd043cd47e669027983627f11",
+    "torch_relevant_requirements": [
+      "setuptools; python_version >= \"3.12\"",
+      "triton==3.6.0+rocm7.2.4.git4ed88892; platform_system == \"Linux\" and platform_machine == \"x86_64\""
+    ]
+  },
+  "after": {
+    "versions": {
+      "triton": "3.9.0+amd.rocm7.2.0.git24d5394c",
+      "triton_kernels": "1.0.0+amd.rocm7.2.0.git24d5394c"
+    },
+    "runtime": "3.9.0",
+    "native_sha256": "83a64cb718dc3e5d9f36bcc6afa84f9e6987b14d6efdc4cf425da56833605f47",
+    "torch_relevant_requirements": [
+      "setuptools; python_version >= \"3.12\"",
+      "triton==3.6.0+rocm7.2.4.git4ed88892; platform_system == \"Linux\" and platform_machine == \"x86_64\""
+    ]
+  },
+  "llir_fingerprint": "d1590b1e2f9e2e2b808eefbc946bdd9cb36525efa9008b43779b6aad98a1a415",
+  "llir_matches": {
+    "U": 205,
+    "B": 45,
+    "X": 104
+  }
+}

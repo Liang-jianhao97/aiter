@@ -1,18 +1,38 @@
-# KDA Decode 归约优化实测 · B=256，MTP=7
+# KDA Decode 归约优化实测 · ROCm Triton 3.9 · B=256，MTP=7
 
-**三项 LLIR 改写一起用，单次内核耗时从 679.271 降到 633.105 µs，有效带宽从 2,322.75 升到 2,492.13 GB/s。** 如果已经做了 DPP 拆包，再加广播合并和 8-lane 归约还能省 16.103 µs。第 4 节另测了直接修改 Gluon 源码能取得的效果。
+**在 ROCm Triton 3.9 上，三项 LLIR 改写将单次耗时从 574.975 降到 548.702 µs（−4.57%），有效带宽从 2,744.09 升到 2,875.47 GB/s（+4.79%）。** 已经做了 DPP 拆包时，再加广播与 8-lane 改写可省 6.595 µs。第 4 节的 Gluon 源码原型单独测试，组合后耗时降低 3.21%。
 
 ## 1. 测试环境
 
 | 项目 | 本次配置 |
 |---|---|
 | 硬件 | 单卡 AMD gfx950，256 CU，wave64，容器仅挂载该卡，未锁频 |
-| 软件 | ROCm 7.2.4，PyTorch `2.10.0+rocm7.2.4.git3d3aa833`，Triton 3.8.0（Gluon），Python 3.12 |
+| 软件 | ROCm 7.2.4，PyTorch `2.10.0+rocm7.2.4.git3d3aa833`，ROCm Triton `3.9.0+amd.rocm7.2.0.git24d5394c`（Gluon），Python 3.12 |
 | 输入 | B=256，H=HV=64，K=64，V=128。输入 BF16，State FP32，启用输出归一化 |
 | 解码路径 | 每个请求回放上轮已接受的 7 个草稿，再处理本轮 1 个 bonus 和 7 个新草稿。无短 prefill |
 | 工作划分 | 网格 `[64, 256]`。一个 CTA 处理一个请求的一个 head，两个 wave 分担 `State[128, 64]` |
 | 主实验 | 同一次 Gluon 编译产出的 LLVM IR（LLIR），原版加三项改动的所有组合。两次独立进程，各 8 轮 |
 | 采样范围 | PyTorch profiler 计 GPU kernel 时间。计时时关闭 ATT，另用 rocprofv3 采集指令轨迹 |
+
+### Triton 3.9 构建与兼容性
+
+本次使用 AMD 官方 ROCm 7.2 的 Python 3.12 wheel，来自 [ROCm/triton 的 24d5394c 提交](https://github.com/ROCm/triton/commit/24d5394ca085c75d7d19a6329ea144563474a4f9)。安装前后用独立 Python 进程核对了发行版、模块路径和 `libtriton.so` 的 SHA-256。[环境与 wheel 哈希](results/environment.json) 记录了镜像 ID、下载地址和实际加载版本。
+
+> **依赖提示**　镜像中的 Torch 声明依赖 `triton==3.6.0+rocm7.2.4.git4ed88892`，镜像预装的是 AMD 3.8。升级到 3.9 后 pip 仍提示版本冲突。独立容器内安装与导入验证均返回 0，本页所列 KDA 测试通过。其他 Torch 路径未做兼容性验证。
+
+<details>
+<summary>在同类隔离环境中安装精确版本</summary>
+
+```bash
+python3 -m pip install --index-url https://pypi.amd.com/triton/release-1031/rocm-7.2.0/simple/ \
+  'triton==3.9.0+amd.rocm7.2.0.git24d5394c' \
+  'triton-kernels==1.0.0+amd.rocm7.2.0.git24d5394c'
+python3 -c 'import triton, importlib.metadata as m; print(m.version("triton"), m.version("triton-kernels"), triton.__file__)'
+```
+
+</details>
+
+本页所有计时、带宽、数值误差和 ATT 统计均来自 3.9 的重新编译与测试。[旧版 3.8 数据](https://github.com/Liang-jianhao97/aiter/tree/09f43710a4af89e599edb8d5deff85b1be98d919/op_tests/op_benchmarks/triton/kda_decode_reductions/results) 保留在原提交。两次实验未锁频、未在同一轮交错运行不同编译器，不能把跨版本绝对耗时差全部归因于 Triton 升级。
 
 <details>
 <summary>计时、公平性与正确性检查</summary>
@@ -25,14 +45,14 @@
 
 | 检查项 | 全部版本和种子中最大的绝对误差 |
 |---|---:|
-| output | 0.0078125 |
+| output | 0.015625 |
 | recurrent State | 3.5763e−7 |
 | cs_q、cs_k、cs_v、conv_spec_cache_qk、conv_spec_cache_v | 0 |
 | kg_cache | 0.001953125 |
 | v_cache | 0.0078125 |
 | beta_cache | 0.000244141 |
 
-比较的是固定输入形状的单次执行。长序列累积误差、混合接受数和其他硬件尚未验证。[完整误差与编译信息](results/check.json)
+所有版本在种子 2 的输出最大误差均为 0.015625，包括原版。种子 0、1 均为 0.0078125。比较的是固定输入形状的单次执行。长序列累积误差、混合接受数和其他硬件尚未验证。[完整误差与编译信息](results/check.json)
 
 </details>
 
@@ -42,16 +62,16 @@
 
 | 版本 | 启用的改动 | 耗时 µs ↓ | 有效带宽 GB/s ↑ | 较原版耗时降低 | 较原版带宽提升 | 较 U 再省时间 |
 |---|---|---:|---:|---:|---:|---:|
-| base | 原始 Gluon | 679.271 | 2,322.75 | — | — | — |
-| B | 广播 | 674.287 | 2,339.92 | 0.73% | 0.74% | — |
-| X | 8-lane | 666.618 | 2,366.84 | 1.86% | 1.90% | — |
-| BX | 广播 + 8-lane | 660.558 | 2,388.56 | 2.75% | 2.83% | — |
-| U | DPP 拆包 | 649.208 | 2,430.31 | 4.43% | 4.63% | — |
-| UB | 拆包 + 广播 | 642.727 | 2,454.82 | 5.38% | 5.69% | 6.481 µs（1.00%） |
-| UX | 拆包 + 8-lane | 639.086 | 2,468.81 | 5.92% | 6.29% | 10.122 µs（1.56%） |
-| **UBX** | **全部** | **633.105** | **2,492.13** | **6.80%** | **7.29%** | **16.103 µs（2.48%）** |
+| base | 原始 Gluon | 574.975 | 2,744.09 | — | — | — |
+| B | 广播 | 572.064 | 2,758.05 | 0.51% | 0.51% | — |
+| X | 8-lane | 566.280 | 2,786.22 | 1.51% | 1.54% | — |
+| BX | 广播 + 8-lane | 564.350 | 2,795.75 | 1.85% | 1.88% | — |
+| U | DPP 拆包 | 555.297 | 2,841.33 | 3.42% | 3.54% | — |
+| UB | 拆包 + 广播 | 552.359 | 2,856.44 | 3.93% | 4.09% | 2.938 µs（0.53%） |
+| UX | 拆包 + 8-lane | 552.699 | 2,854.68 | 3.87% | 4.03% | 2.598 µs（0.47%） |
+| **UBX** | **全部** | **548.702** | **2,875.47** | **4.57%** | **4.79%** | **6.595 µs（1.19%）** |
 
-对已经拆包的版本，优先尝试 X，再加 B。与 U 相比，UB、UX、UBX 在 16/16 个对应轮次中都更快。两次进程的 base 中位数分别为 679.291 和 679.197 µs，UBX 为 633.215 和 632.880 µs。
+三项合用在 **16/16** 轮中快于原版，在 **15/16** 轮中快于 U。仅加广播（UB）和仅加 8-lane（UX）各有 12/16 轮快于 U，两者中位数仅差 0.340 µs。单独做 B 的中位数虽有改善，但仅 8/16 轮快于 base，单项收益不稳定。两次独立进程的 base 中位数为 572.588、577.757 µs，UBX 为 548.457、550.554 µs。
 
 ### 带宽怎么算
 
@@ -70,7 +90,7 @@
 ```text
 一次调用       = 256 × 6,163,200 = 1,577,779,200 B
 有效带宽 GB/s  = 1,577,779,200 / (耗时 µs × 1,000)
-UBX           = 1,577,779,200 / (633.105 × 1,000) ≈ 2,492.13 GB/s
+UBX           = 1,577,779,200 / (548.702 × 1,000) ≈ 2,875.47 GB/s
 耗时降低       = 1 − 新耗时 / 原耗时
 带宽提升       = 原耗时 / 新耗时 − 1
 ```
@@ -96,33 +116,33 @@ python3 summary.py --extra results/first_run.csv
 
 ### 3.1 U · 只拆消费 DPP 结果的打包加法
 
-**单独启用省 30.063 µs，耗时降低 4.43%。** `v_pk_add_f32` 能同时加两组 FP32，但在 gfx950 上无法直接带 DPP 取数。如果两项都要先从其他 lane 搬过来，就需要两条搬运再加一条打包加法。拆成两条标量加法后，每条都能直接取数。
+**单独启用省 19.678 µs，耗时降低 3.42%。** `v_pk_add_f32` 能同时加两组 FP32，但在 gfx950 上无法直接带 DPP 取数。如果两项都要先从其他 lane 搬过来，就需要两条搬运再加一条打包加法。拆成两条标量加法后，每条都能直接取数。
 
 ![DPP 拆包前需要两条搬运和一条打包加法，拆包后可用两条带 DPP 的加法](figures/dpp-unpack.svg)
 
 #### LLIR diff
 
-以 `%770` 为例。先提取两个向量的第 0、1 项，分别相加，再拼回相同形状，让下游仍能使用原编号。
+以 `%721` 为例。先提取两个向量的第 0、1 项，分别相加，再拼回相同形状，让下游仍能使用原编号。
 
 ```diff
-- %770 = fadd <2 x float> %768, %769
-+ %u770_a0 = extractelement <2 x float> %768, i64 0
-+ %u770_a1 = extractelement <2 x float> %768, i64 1
-+ %u770_b0 = extractelement <2 x float> %769, i64 0
-+ %u770_b1 = extractelement <2 x float> %769, i64 1
-+ %u770_s0 = fadd float %u770_a0, %u770_b0
-+ %u770_s1 = fadd float %u770_a1, %u770_b1
-+ %u770_v = insertelement <2 x float> poison, float %u770_s0, i64 0
-+ %770 = insertelement <2 x float> %u770_v, float %u770_s1, i64 1
+- %721 = fadd <2 x float> %719, %720
++ %u721_a0 = extractelement <2 x float> %719, i64 0
++ %u721_a1 = extractelement <2 x float> %719, i64 1
++ %u721_b0 = extractelement <2 x float> %720, i64 0
++ %u721_b1 = extractelement <2 x float> %720, i64 1
++ %u721_s0 = fadd float %u721_a0, %u721_b0
++ %u721_s1 = fadd float %u721_a1, %u721_b1
++ %u721_v = insertelement <2 x float> poison, float %u721_s0, i64 0
++ %721 = insertelement <2 x float> %u721_v, float %u721_s1, i64 1
 ```
 
-**怎么筛选。** 沿 `insertelement`、`shufflevector`、`bitcast` 向上追溯最多 6 层，只拆至少一个操作数来自 DPP 的 `fadd <2 x float>`。共改 181 处，保留原来的浮点标志。组合版本先做 U，避免 X 改完以后影响识别。
+**怎么筛选。** 沿 `insertelement`、`shufflevector`、`bitcast` 向上追溯最多 6 层，只拆至少一个操作数来自 DPP 的 `fadd <2 x float>`。3.9 的 LLIR 命中 205 处，原 3.8 为 181 处。两份经过核查的 IR 各自按指纹校验命中数，保留原来的浮点标志。组合版本先做 U，避免 X 改完以后影响识别。
 
-**ATT 验证。** base → U，每 wave 的 DPP mov 少 326，DPP add 多 326，packed add 少 196。普通加法多 82，VGPR 复制少 81，packed FMA 少 8，合计 VALU 少 203。静态改写次数和运行时节省的指令数不能一一对应。
+**ATT 验证。** base → U，每 wave 的 DPP mov 减少 384，DPP add 增加 384，packed add 减少 240。普通加法增加 95，普通 `v_mov_b32_e32` 减少 119，其中 VGPR 间复制减少 117。标量与打包乘法的条数变化相抵，合计 VALU 减少 264。
 
 ### 3.2 B · 合并行广播和加法
 
-**单独启用省 4.984 µs。在 U 上启用省 6.481 µs。** DPP 把一个 wave 分成 4 行，每行 16 个 lane。这里的行指硬件分组，与 State 的矩阵行是两个概念。
+**单独启用的中位数降低 2.911 µs，在 U 上启用降低 2.938 µs。** DPP 把一个 wave 分成 4 行，每行 16 个 lane。这里的行指硬件分组，与 State 的矩阵行是两个概念。
 
 ![行末小计 a、b、c、d 在 lane 31 和 63 合并，最终只读 lane 63](figures/row-broadcast.svg)
 
@@ -131,8 +151,8 @@ python3 summary.py --extra results/first_run.csv
 #### LLIR diff
 
 ```diff
-- %2362 = tail call float @llvm.amdgcn.update.dpp.f32(float %2361, float %2361, i32 322, i32 10, i32 15, i1 true)
-+ %2362 = tail call float @llvm.amdgcn.update.dpp.f32(float poison, float %2361, i32 322, i32 15, i32 15, i1 true)
+- %2317 = tail call float @llvm.amdgcn.update.dpp.f32(float %2316, float %2316, i32 322, i32 10, i32 15, i1 true)
++ %2317 = tail call float @llvm.amdgcn.update.dpp.f32(float poison, float %2316, i32 322, i32 15, i32 15, i1 true)
 ```
 
 `322` 表示 `row_bcast:15`。行掩码 `10 = 0xa` 仅更新第 1、3 行，原先第一个参数负责给第 0、2 行保留旧值。把行掩码改为 `15 = 0xf`，并把旧值设为 `poison`，便可以去掉保存旧值的复制。**前提是之后只消费 lane 31 和 63 构成的结果链。** 如果其他 lane 也要读旧值，就不能这样改。
@@ -140,21 +160,21 @@ python3 summary.py --extra results/first_run.csv
 #### 汇编 diff 与 ATT
 
 ```diff
-- v_mov_b32_dpp v18, v18 row_bcast:15 row_mask:0xa bank_mask:0xf bound_ctrl:1
-- v_add_f32_e32 v17, v18, v17
-+ v_add_f32_dpp v0, v0, v0 row_bcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_mov_b32_dpp v19, v19 row_bcast:15 row_mask:0xa bank_mask:0xf bound_ctrl:1
+- v_add_f32_e32 v18, v18, v19
++ v_add_f32_dpp v18, v18, v18 row_bcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1
 ```
 
 | 对照 | 45 次广播中合进加法的次数 | 独立广播搬运还剩 | 普通 VGPR 复制减少 | VALU 减少 |
 |---|---:|---:|---:|---:|
-| base → B | 29 | 16 | 45 | 74 |
+| base → B | 27 | 18 | 45 | 72 |
 | U → UB | 45 | 0 | 45 | 90 |
 
-原版还有 16 处受打包加法限制。U 解除限制后，B 的 45 次行广播全部能合进加法。45 个静态位置中，28 处对应[草稿间点积](kda_decode_mtp_gluon_kernels.py#L1401)，16 处对应 [Q/K 归一化](kda_decode_mtp_gluon_kernels.py#L498)，另 1 处的调试信息指向[循环初始化](kda_decode_mtp_gluon_kernels.py#L1289)。
+仅改 B 后仍有 18 处独立广播。U 解除限制后，B 的 45 次行广播全部能合进加法。45 个静态位置中，28 处对应[草稿间点积](kda_decode_mtp_gluon_kernels.py#L1401)，16 处对应 [Q/K 归一化](kda_decode_mtp_gluon_kernels.py#L498)，另 1 处的调试信息指向[循环初始化](kda_decode_mtp_gluon_kernels.py#L1289)。
 
 ### 3.3 X · 8-lane 归约少做一次重排
 
-**单独启用省 12.653 µs。在 U 上启用省 10.122 µs。** 原来的首轮需要 `lane XOR 4`。硬件先在 8 个 lane 内镜像（XOR 7），再在 4 个 lane 内反转（XOR 3）。因为 `7 XOR 3 = 4`，两次操作才能得到所需的第一组伙伴。
+**单独启用省 8.694 µs，在 U 上启用省 2.598 µs。** 原来的首轮需要 `lane XOR 4`。硬件先在 8 个 lane 内镜像（XOR 7），再在 4 个 lane 内反转（XOR 3）。因为 `7 XOR 3 = 4`，两次操作才能得到所需的第一组伙伴。
 
 ![把首轮 XOR 4 改成 XOR 7，下一轮 XOR 2，最后一轮 XOR 1，仍可得到八项和](figures/eight-lane.svg)
 
@@ -163,9 +183,9 @@ python3 summary.py --extra results/first_run.csv
 #### LLIR diff
 
 ```diff
-  %760 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %759, i32 321, i32 15, i32 15, i1 true)
-- %761 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %760, i32 27, i32 15, i32 15, i1 true)
-+ %761 = or i32 %760, 0
+  %711 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %710, i32 321, i32 15, i32 15, i1 true)
+- %712 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %711, i32 27, i32 15, i32 15, i1 true)
++ %712 = or i32 %711, 0
 ```
 
 `321` 是镜像，`27` 是四元反转。`or 0` 仅维持 LLVM 数字 SSA 编号，后端会消除它。后续两轮 XOR 2 和 XOR 1 保持不变。
@@ -173,9 +193,9 @@ python3 summary.py --extra results/first_run.csv
 #### 汇编 diff 与 ATT
 
 ```diff
-- v_mov_b32_dpp v95, v96 row_half_mirror row_mask:0xf bank_mask:0xf bound_ctrl:1
-- v_add_f32_dpp v95, v95, v96 quad_perm:[3,2,1,0] row_mask:0xf bank_mask:0xf bound_ctrl:1
-+ v_add_f32_dpp v95, v96, v96 row_half_mirror row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_mov_b32_dpp v39, v31 row_half_mirror row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_add_f32_dpp v31, v39, v31 quad_perm:[3,2,1,0] row_mask:0xf bank_mask:0xf bound_ctrl:1
++ v_add_f32_dpp v30, v30, v30 row_half_mirror row_mask:0xf bank_mask:0xf bound_ctrl:1
 ```
 
 上例取自 U 和 UBX。对比 U → UX，四元反转从 128 次降至 0，128 次镜像全部并入 DPP add。对比 base → X，同样省 128 条 DPP mov，但镜像中只有 64 次并进加法，另外 64 次仍然是独立搬运。
@@ -191,34 +211,34 @@ python3 summary.py --extra results/first_run.csv
 
 ### 3.4 合在一起看 ATT
 
-每个版本单独采集一次，选择匹配内核的第 10 次派发，目标 CU 1，SE mask `0x1`。每版解码 128 个完整 wave，UX 为 130 个。下表为各类指令累计命中数除以 wave 数。VALU 按 `v_` 前缀统计，复制仅计 `v_mov_b32_e32 vN, vM`。总事件沿用解码器的 barrier 计数口径。
+每个版本单独采集一次，选择匹配内核的第 10 次派发，目标 CU 1，SE mask `0x1`。X、U 分别解码 126、130 个完整 wave，其余各 128 个。平均后保留半条的计数，表示各 wave 的执行次数有差异。下表为各类指令累计命中数除以 wave 数。VALU 按 `v_` 前缀统计，复制仅计 `v_mov_b32_e32 vN, vM`。总事件沿用解码器的 barrier 计数口径。
 
 | 版本 | 总事件 | VALU | DPP mov | DPP add | packed add | VGPR 复制 | s_nop | s_waitcnt |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| base | 6411 | 4510 | 534 | 264 | 453 | 359 | 376 | 151 |
-| B | 6340 | 4436 | 505 | 293 | 453 | 314 | 379 | 151 |
-| X | 6221 | 4380 | 406 | 264 | 453 | 357 | 314 | 153 |
-| BX | 6151 | 4306 | 377 | 293 | 453 | 312 | 318 | 153 |
-| U | 6099 | 4307 | 208 | 590 | 257 | 278 | 271 | 147 |
-| UB | 6020 | 4217 | 163 | 635 | 257 | 233 | 282 | 147 |
-| UX | 5972 | 4179 | 80 | 590 | 257 | 278 | 272 | 147 |
-| UBX | 5891 | 4089 | 35 | 635 | 257 | 233 | 281 | 147 |
+| base | 6935.5 | 5123.5 | 573 | 225 | 1092 | 421 | 303 | 153 |
+| B | 6871.5 | 5051.5 | 546 | 252 | 1092 | 376 | 311 | 153 |
+| X | 6754.5 | 4997.5 | 445 | 225 | 1092 | 423 | 246 | 155 |
+| BX | 6690.5 | 4925.5 | 418 | 252 | 1092 | 378 | 254 | 155 |
+| U | 6612.5 | 4859.5 | 189 | 609 | 852 | 304 | 244 | 153 |
+| UB | 6528.5 | 4769.5 | 144 | 654 | 852 | 259 | 250 | 153 |
+| UX | 6482.5 | 4731.5 | 61 | 609 | 852 | 304 | 244 | 151 |
+| UBX | 6397.5 | 4641.5 | 16 | 654 | 852 | 259 | 249 | 151 |
 
-从 **U 到 UBX**，DPP mov 减少 173，VGPR 复制减少 45。DPP add 增加 45，普通加法也刚好减少 45，净省 **218 条 VALU**。`s_nop` 多 10 条，总事件少 208。两版均为 216 VGPR、100 SGPR，编译器报告 occupancy 为 2，均无寄存器溢出。
+从 **U 到 UBX**，每 wave 减少 173 条 DPP mov 和 45 条普通 VGPR 复制，DPP add 增加的 45 条恰好抵消普通加法减少的 45 条，净省 **218 条 VALU**。`s_nop` 增加 5 条，`s_waitcnt` 减少 2 条，总事件减少 215。VGPR 从 224 增至 226，SGPR 保持 100，两版 occupancy 均为 2，无寄存器溢出。
 
-从 **base 到 UBX**，每 wave 少 421 条 VALU（9.33%），波前执行跨度中位数从 51,544 降至 47,568 cycles。每 wave 的指令数和整个网格的延迟衡量不同，不能用前者的降幅直接替代后者。
+从 **base 到 UBX**，每 wave 少 482 条 VALU（9.41%），波前执行跨度中位数从 54,390 降至 51,686 cycles。每 wave 的指令数和整个网格的延迟衡量不同，不能用前者的降幅直接替代后者。
 
 [每版 ATT 汇总](results/att.csv) · [逐 opcode 统计](results/opcodes.csv) · [从 LLIR 回溯源码](sites.py)
 
 ## 4. 能否直接改 Gluon 源码
 
-**可以在固定布局下实现。** 这次在 Gluon 里显式写了两种归约，使用 `gl.inline_asm` 控制 DPP 指令，实测组合版耗时降低 **5.83%**。这条路径没有改 LLIR。原始 `gl.sum` 入口仍保留，实验只替换单独生成的内核副本。
+**可以在固定布局下实现。** 这次在 Gluon 里显式写了两种归约，使用 `gl.inline_asm` 控制 DPP 指令，实测组合版耗时降低 **3.21%**。这条路径没有改 LLIR。原始 `gl.sum` 入口仍保留，实验只替换单独生成的内核副本。
 
 ### 4.1 三项优化各自能改到哪一层
 
 | 优化 | Gluon 层可以做什么 | 边界 |
 |---|---|---|
-| U · 拆包 | 在选中的两种归约里直接发出标量 `v_add_f32_dpp`，绕开后端对这部分加法的打包 | 普通 `gl.sum` 不能保证精确控制 181 个打包点。若要通用地保留其他向量加法，应在编译器的向量化成本模型或后端做选择 |
+| U · 拆包 | 在选中的两种归约里直接发出标量 `v_add_f32_dpp`，绕开后端对这部分加法的打包 | 普通 `gl.sum` 不能保证精确控制 205 个打包点。若要通用地保留其他向量加法，应在编译器的向量化成本模型或后端做选择 |
 | B · 广播 | [_sum64](source_reductions.py#L9) 显式完成行内右移、两次全掩码广播和 `v_readlane_b32` | 要求一次完整 64-lane 归约，每个 lane 持有一项，最终只对外返回 lane 63 的标量 |
 | X · 8-lane | [_sum8](source_reductions.py#L54) 先做 lane 内求和，再按 XOR 7、2、1 跨 lane 相加 | 要求 State 半区的布局和寄存器排列与实验一致。更通用的做法是在归约生成阶段选择合法的配对顺序 |
 
@@ -247,14 +267,14 @@ python3 summary.py --extra results/first_run.csv
 
 | 源码版本 | 改动 | 耗时 µs | 有效带宽 GB/s | 耗时降低 | DPP mov | DPP add | SGPR spill |
 |---|---|---:|---:|---:|---:|---:|---:|
-| base | 原始 `gl.sum` | 680.278 | 2,319.32 | — | 487 | 215 | 0 |
-| src8 | 只替换 State 归约 | 645.593 | 2,443.92 | 5.10% | 154 | 444 | 38 |
-| src64 | 只替换 64-lane 归约 | 675.206 | 2,336.74 | 0.75% | 333 | 369 | 0 |
-| **both** | **替换两种归约** | **640.594** | **2,463.00** | **5.83%** | **0** | **598** | **36** |
+| base | 原始 `gl.sum` | 573.249 | 2,752.35 | — | 502 | 200 | 0 |
+| src8 | 只替换 State 归约 | 560.653 | 2,814.18 | 2.20% | 129 | 469 | 28 |
+| src64 | 只替换 64-lane 归约 | 568.684 | 2,774.44 | 0.80% | 373 | 329 | 0 |
+| **both** | **替换两种归约** | **554.832** | **2,843.71** | **3.21%** | **0** | **598** | **28** |
 
-[源码版逐轮耗时、静态计数和误差](results/source.json) 中的 4 版 × 3 个种子均通过同样的 PyTorch 检查，最大输出误差 0.0078125，State 为 3.5763e−7。
+[源码版逐轮耗时、静态计数和误差](results/source.json) 中的 4 版 × 3 个种子均通过同样的 PyTorch 检查，最大输出误差 0.015625，State 为 3.5763e−7。
 
-**为什么没有直接替换默认实现。** 组合版仍有 36 个 SGPR spill，汇编中可见 36 条 `v_writelane`，`ScratchSize` 为 0。DPP mov 虽然降到 0，寄存器周转和显式等待仍有代价。较早的试验中，省去读 lane 附近的等待会导致数值检查失败，等待过长也会让 64-lane 版本变慢。当前等待安排仅在本次设备、布局和输入下验证。
+**为什么没有直接替换默认实现。** 组合版仍有 28 个 SGPR spill，汇编中可见 28 条 `v_writelane`，`ScratchSize` 为 0。DPP mov 虽然降到 0，寄存器周转和显式等待仍有代价。修改等待间隔后需要重新验证读 lane 的数值正确性和性能。当前等待安排仅在本次设备、布局和输入下验证。
 
 建议先保留 gfx950、wave64、`K=64`、`V=128`、两个 wave、V 拆半、每行 8 lane 的特化分支，其余配置回到原始 `gl.sum`。要纳入默认实现，还应覆盖 0 到 7 个接受数、混合请求、跨轮 State 和历史缓存误差，并检查编译器升级后的寄存器分配与性能。
 

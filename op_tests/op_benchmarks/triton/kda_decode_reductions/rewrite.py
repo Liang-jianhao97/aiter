@@ -66,7 +66,10 @@ HALF = re.compile(
 
 # Reject new dataflows even if the number of DPP instructions stays the same.
 # Ignore source paths, debug locations and other trailing instruction metadata.
-REVIEWED = "dbd59b7a1748a0db13e67eaccaa3dabc2e32a215dfd7a3f11efd97c0b1df45f6"
+REVIEWED = {
+    "dbd59b7a1748a0db13e67eaccaa3dabc2e32a215dfd7a3f11efd97c0b1df45f6": 181,  # ROCm Triton 3.8, 7cb7b059
+    "d1590b1e2f9e2e2b808eefbc946bdd9cb36525efa9008b43779b6aad98a1a415": 205,  # ROCm Triton 3.9, 24d5394c
+}
 
 
 def fingerprint(src):
@@ -82,7 +85,8 @@ def rewrite(src, tag):
     """Apply U before X so its DPP reachability test sees the original graph."""
     if tag not in TAGS or "define amdgpu_kernel void @_kda_mtp_gluon_kernel(" not in src:
         raise ValueError("unexpected variant or kernel")
-    if tag != "base" and fingerprint(src) != REVIEWED:
+    digest = fingerprint(src)
+    if tag != "base" and digest not in REVIEWED:
         raise RuntimeError(f"Unreviewed LLIR {fingerprint(src)}. Inspect the new reduction trees first.")
     counts = {}
     if "U" in tag:
@@ -94,7 +98,7 @@ def rewrite(src, tag):
     if "X" in tag:
         src, counts["X"] = HALF.subn(lambda m: m[1] + "or i32 " + m[2] + ", 0", src)
     for key, n in counts.items():
-        if n != {"B": 45, "X": 104, "U": 181}[key]:
+        if n != {"B": 45, "X": 104, "U": REVIEWED[digest]}[key]:
             raise RuntimeError(f"Review changed IR before experimenting: {key} matched {n}")
     return src, counts
 
