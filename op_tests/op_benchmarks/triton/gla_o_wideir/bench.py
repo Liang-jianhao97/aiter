@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MIT
-"""Compare two compilations of the same Gluon output kernel on gfx950."""
+"""Benchmark the baseline, wideIR patch and Gluon source barriers on gfx950."""
 
 import argparse
 import copy
 import math
 import statistics
 from collections import Counter
+from itertools import permutations
 from pathlib import Path
 
 import torch
@@ -102,7 +103,7 @@ def make_inputs(heads):
     return q, v, g, h, torch.empty_like(v), a
 
 
-def check(tensors, baseline, wide):
+def check(tensors, runners):
     q, v, g, h, out, a = tensors
 
     def chunks(x):
@@ -114,14 +115,15 @@ def check(tensors, baseline, wide):
     ref += chunks(a).tril().float() @ chunks(v).float()
     ref = ref.transpose(1, 2).reshape_as(out).bfloat16()
     out.fill_(float("nan"))
-    baseline(*tensors)
+    runners["base"](*tensors)
     torch.testing.assert_close(out, ref, atol=0.035, rtol=0.01)
     saved = out.clone()
-    out.fill_(float("nan"))
-    wide(*tensors)
-    if not torch.equal(out.view(torch.int16), saved.view(torch.int16)):
-        raise AssertionError("wideIR differs from the baseline at the bit level.")
-    print("  PASS: PyTorch reference and bitwise baseline/wideIR comparison")
+    for name in ("wideIR", "source"):
+        out.fill_(float("nan"))
+        runners[name](*tensors)
+        if not torch.equal(out.view(torch.int16), saved.view(torch.int16)):
+            raise AssertionError(f"{name} differs from the baseline at the bit level.")
+    print("  PASS: PyTorch reference and bitwise baseline/wideIR/source comparison")
 
 
 def benchmark(heads, args):
@@ -153,37 +155,33 @@ def benchmark(heads, args):
     base = chunk_gla_fwd_kernel_o_gluon[grid](*tensors, *params, False, num_warps=4)
     wide = compile_wide(base, persistent)
 
-    def launcher(kernel):
+    source = chunk_gla_fwd_kernel_o_gluon[grid](*tensors, *params, True, num_warps=4)
+    expected = 4 if persistent else 2
+    if source.asm["llir"].count("call void @llvm.amdgcn.sched.barrier(i32 0)") != expected:
+        raise RuntimeError("Unexpected number of Gluon scheduling barriers.")
+
+    def launcher(kernel, source_barrier):
         run = kernel[grid]
 
         def launch(*buffers):
-            run(*buffers, *params, False)
+            run(*buffers, *params, source_barrier)
 
         return launch
 
-    runners = {"base": launcher(base), "wideIR": launcher(wide)}
-    for name, kernel in zip(runners, (base, wide)):
+    kernels = {"base": base, "wideIR": wide, "source": source}
+    runners = {}
+    for name, kernel in kernels.items():
+        runners[name] = launcher(kernel, name == "source")
         describe(name, kernel, heads, args.dump_dir)
-    check(tensors, runners["base"], runners["wideIR"])
-    if args.check_source:
-        # Only verify the source equivalent. The timed pair remains baseline vs LLIR.
-        saved = tensors[4].clone()
-        tensors[4].fill_(float("nan"))
-        source = chunk_gla_fwd_kernel_o_gluon[grid](*tensors, *params, True, num_warps=4)
-        describe("source", source, heads, args.dump_dir)
-        expected = 4 if persistent else 2
-        if source.asm["llir"].count("call void @llvm.amdgcn.sched.barrier(i32 0)") != expected:
-            raise RuntimeError("Unexpected number of Gluon scheduling barriers.")
-        if not torch.equal(saved.view(torch.int16), tensors[4].view(torch.int16)):
-            raise AssertionError("Source barriers changed the output.")
-        print(f"  PASS: source version, {expected} scheduling barriers, bitwise match")
-        del saved
+    check(tensors, runners)
     torch.cuda.synchronize()
     samples = {name: [] for name in runners}
+    # Each variant runs first, second and last equally often every six rounds.
+    orders = list(permutations(runners))
     for r in range(args.rounds):
-        # Pass all six buffers positionally so AITER rotates inputs AND output.
-        order = list(runners) if r % 2 == 0 else list(reversed(runners))
+        order = orders[r % len(orders)]
         for name in order:
+            # Pass all six buffers positionally so AITER rotates inputs AND output.
             _, us = run_perftest(
                 runners[name],
                 *tensors,
@@ -196,24 +194,26 @@ def benchmark(heads, args):
                 raise RuntimeError("No valid GPU timing from the AITER profiler.")
             samples[name].append(float(us))
         print(
-            f"  round {r + 1} ({order[0]} first): "
+            f"  round {r + 1} ({' -> '.join(order)}): "
             + ", ".join(f"{name}={values[-1]:.4f} us" for name, values in samples.items())
         )
-    b = statistics.median(samples["base"])
-    w = statistics.median(samples["wideIR"])
-    print(
-        f"H={heads}: {b:.4f} -> {w:.4f} us, {nbytes / b / 1000:.2f} -> {nbytes / w / 1000:.2f} GB/s, "
-        f"speedup={(b / w - 1) * 100:+.2f}%, latency reduction={(1 - w / b) * 100:+.2f}%"
-    )
+    times = {name: statistics.median(values) for name, values in samples.items()}
+    b = times["base"]
+    for name, us in times.items():
+        print(
+            f"H={heads} {name}: {us:.4f} us, {nbytes / us / 1000:.2f} GB/s, "
+            f"speedup={(b / us - 1) * 100:+.2f}%, latency reduction={(1 - us / b) * 100:+.2f}%"
+        )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--heads", nargs="+", type=int, choices=CHUNKS, default=[64])
-    parser.add_argument("--rounds", type=int, default=8)
     parser.add_argument(
-        "--check-source", action="store_true", help="Verify Gluon barriers outside the timed runs."
+        "--rounds", type=int, default=12, help="Use multiples of 6 for balanced run order."
     )
+    # Earlier commands used this flag. Source checks and timings now run unconditionally.
+    parser.add_argument("--check-source", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--dump-dir", type=Path, help="Write LLIR and AMDGCN assembly for each variant."
     )
