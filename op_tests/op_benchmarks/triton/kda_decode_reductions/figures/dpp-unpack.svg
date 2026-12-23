@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="367" viewBox="0 0 1100 367" role="img" aria-labelledby="heading desc">
+<title id="heading">DPP 拆包  /  把跨 lane 取数放进加法</title>
+<desc id="desc">这对输入从 3 条指令变为 2 条。拆包针对 DPP 的消费者，其他向量加法保持原样。</desc>
+<defs>
+<marker id="arrow" markerWidth="7" markerHeight="7" refX="6.2" refY="3" orient="auto">
+<path d="M0 0 L6.2 3 L0 6Z" fill="#435974"/>
+</marker>
+</defs>
+<g font-family="Segoe UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<rect x="0" y="0" width="1100" height="367" rx="18" fill="#f7f9fd"/>
+<rect x="30" y="24" width="46" height="41" rx="10" fill="#142947"/>
+<text x="53" y="53" font-size="25" text-anchor="middle" fill="white" font-weight="600">U</text>
+<text x="93" y="54" font-size="26" text-anchor="start" fill="#142947" font-weight="700">DPP 拆包  /  把跨 lane 取数放进加法</text>
+<text x="143" y="107" font-size="21" text-anchor="middle" fill="#a43e24" font-weight="600">原版</text>
+<text x="143" y="137" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">两次搬运</text>
+<text x="143" y="165" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">一次打包加法</text>
+<rect x="275" y="82" width="295" height="45" rx="10" fill="#ffebdd"/>
+<text x="422.5" y="111.3" font-size="20" text-anchor="middle" fill="#a43e24" font-weight="600">v_mov_b32_dpp · a</text>
+<rect x="275" y="139" width="295" height="45" rx="10" fill="#ffebdd"/>
+<text x="422.5" y="168.3" font-size="20" text-anchor="middle" fill="#a43e24" font-weight="600">v_mov_b32_dpp · b</text>
+<path d="M576 104 L686 123" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<path d="M576 162 L686 141" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<rect x="695" y="98" width="342" height="69" rx="10" fill="#e4ecff"/>
+<text x="866" y="139.98" font-size="22" text-anchor="middle" fill="#244cb6" font-weight="600">v_pk_add_f32   (a, b)</text>
+<path d="M38 201 L1062 201" fill="none" stroke="#dae3ee" stroke-width="2.5"/>
+<text x="143" y="239" font-size="21" text-anchor="middle" fill="#066b56" font-weight="600">拆包后</text>
+<text x="143" y="268" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">每条各算一个数</text>
+<rect x="275" y="220" width="356" height="60" rx="10" fill="#d7f5e9"/>
+<text x="453" y="257.48" font-size="22" text-anchor="middle" fill="#066b56" font-weight="600">v_add_f32_dpp · a</text>
+<rect x="681" y="220" width="356" height="60" rx="10" fill="#d7f5e9"/>
+<text x="859" y="257.48" font-size="22" text-anchor="middle" fill="#066b56" font-weight="600">v_add_f32_dpp · b</text>
+<rect x="28" y="300" width="1044" height="48" rx="10" fill="#e8eef8"/>
+<text x="550" y="331" font-size="20" text-anchor="middle" fill="#142947" font-weight="600">这对输入从 3 条指令变为 2 条。拆包针对 DPP 的消费者，其他向量加法保持原样。</text>
+</g>
+</svg>

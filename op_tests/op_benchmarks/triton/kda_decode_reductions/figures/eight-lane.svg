@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="430" viewBox="0 0 1100 430" role="img" aria-labelledby="heading desc">
+<title id="heading">8-lane 归约  /  第一轮换伙伴，最后仍覆盖全部 8 个 lane</title>
+<desc id="desc">新树用 XOR 7、2、1。lane 0 的最终和包含每个输入一次，浮点加法顺序发生变化。</desc>
+<defs>
+<marker id="arrow" markerWidth="7" markerHeight="7" refX="6.2" refY="3" orient="auto">
+<path d="M0 0 L6.2 3 L0 6Z" fill="#435974"/>
+</marker>
+</defs>
+<g font-family="Segoe UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<rect x="0" y="0" width="1100" height="430" rx="18" fill="#f7f9fd"/>
+<rect x="30" y="24" width="46" height="41" rx="10" fill="#142947"/>
+<text x="53" y="53" font-size="25" text-anchor="middle" fill="white" font-weight="600">X</text>
+<text x="93" y="54" font-size="26" text-anchor="start" fill="#142947" font-weight="700">8-lane 归约  /  第一轮换伙伴，最后仍覆盖全部 8 个 lane</text>
+<text x="44" y="108" font-size="21" text-anchor="start" fill="#a43e24" font-weight="600">原第一轮</text>
+<text x="44" y="167" font-size="21" text-anchor="start" fill="#066b56" font-weight="600">新第一轮</text>
+<rect x="208" y="76" width="216" height="46" rx="10" fill="#ffebdd"/>
+<text x="316" y="105.8" font-size="20" text-anchor="middle" fill="#a43e24" font-weight="600">镜像 · XOR 7</text>
+<path d="M434 99 L479 99" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<rect x="488" y="76" width="227" height="46" rx="10" fill="#ffebdd"/>
+<text x="601.5" y="105.8" font-size="20" text-anchor="middle" fill="#a43e24" font-weight="600">四元反转 · XOR 3</text>
+<path d="M725 99 L770 99" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<rect x="780" y="76" width="265" height="46" rx="10" fill="#e4ecff"/>
+<text x="912.5" y="105.8" font-size="20" text-anchor="middle" fill="#244cb6" font-weight="600">lane 0 取 lane 4</text>
+<rect x="208" y="136" width="216" height="46" rx="10" fill="#d7f5e9"/>
+<text x="316" y="165.8" font-size="20" text-anchor="middle" fill="#066b56" font-weight="600">镜像 · XOR 7</text>
+<path d="M434 159 L770 159" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<rect x="780" y="136" width="265" height="46" rx="10" fill="#d7f5e9"/>
+<text x="912.5" y="165.8" font-size="20" text-anchor="middle" fill="#066b56" font-weight="600">lane 0 取 lane 7</text>
+<path d="M36 203 L1064 203" fill="none" stroke="#dae3ee" stroke-width="2.5"/>
+<text x="45" y="244" font-size="21" text-anchor="start" fill="#142947" font-weight="600">新树的加法分组</text>
+<text x="45" y="289" font-size="19" text-anchor="start" fill="#435974" font-weight="600">第一轮</text>
+<text x="45" y="337" font-size="19" text-anchor="start" fill="#435974" font-weight="600">第二轮</text>
+<rect x="207" y="261" width="198" height="41" rx="10" fill="#d7f5e9"/>
+<text x="306" y="288.3" font-size="20" text-anchor="middle" fill="#066b56" font-weight="600">0 + 7</text>
+<rect x="420" y="261" width="198" height="41" rx="10" fill="#d7f5e9"/>
+<text x="519" y="288.3" font-size="20" text-anchor="middle" fill="#066b56" font-weight="600">2 + 5</text>
+<rect x="633" y="261" width="198" height="41" rx="10" fill="#e4ecff"/>
+<text x="732" y="288.3" font-size="20" text-anchor="middle" fill="#244cb6" font-weight="600">1 + 6</text>
+<rect x="846" y="261" width="198" height="41" rx="10" fill="#e4ecff"/>
+<text x="945" y="288.3" font-size="20" text-anchor="middle" fill="#244cb6" font-weight="600">3 + 4</text>
+<rect x="207" y="309" width="411" height="40" rx="10" fill="#066b56"/>
+<text x="412.5" y="335.8" font-size="20" text-anchor="middle" fill="white" font-weight="600">(0 + 7) + (2 + 5)</text>
+<rect x="633" y="309" width="411" height="40" rx="10" fill="#244cb6"/>
+<text x="838.5" y="335.8" font-size="20" text-anchor="middle" fill="white" font-weight="600">(1 + 6) + (3 + 4)</text>
+<text x="681" y="242" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">第三轮把两组相加</text>
+<rect x="28" y="363" width="1044" height="48" rx="10" fill="#e8eef8"/>
+<text x="550" y="394" font-size="20" text-anchor="middle" fill="#142947" font-weight="600">新树用 XOR 7、2、1。lane 0 的最终和包含每个输入一次，浮点加法顺序发生变化。</text>
+</g>
+</svg>

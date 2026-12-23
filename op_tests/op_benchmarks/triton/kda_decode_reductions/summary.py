@@ -11,6 +11,21 @@ from statistics import median
 from rewrite import TAGS
 
 
+# Algorithmic bytes as counted by the decode benchmark, not measured HBM bytes.
+def model_bytes(batch=256, spec=7):
+    fresh = spec + 1
+    per_request = (
+        4_194_304 + 262_144 + 196_608  # State R/W, convolution weights, history R/W
+        + fresh * 73_856              # fresh inputs and outputs
+        + 2 * spec * 65_664           # accepted drafts read and new drafts written
+    )
+    return batch * per_request
+
+
+def effective_gbs(us):
+    return model_bytes() / (us * 1e3)
+
+
 def read(path):
     with path.open(newline="") as f:
         return list(csv.DictReader(f))
@@ -35,10 +50,26 @@ def validate(directory):
     return att
 
 
+def source_table(path):
+    data = json.loads(path.read_text())
+    mid = {k: median(v) for k, v in data["us"].items()}
+    print(f"\nGluon source experiment, {data['sets']} rotating sets. Counts below are static.")
+    print("tag        p50      GB/s   vs base    DPP mov  DPP add  SGPR spills")
+    for tag in ("base", "src8", "src64", "both"):
+        t = mid[tag]
+        stats = data["static"][tag]
+        for seed, errors in data["errors"].items():
+            if not all(0 <= e < 0.02 for e in errors[tag].values()):
+                raise ValueError(f"Failed source check for {seed}/{tag}")
+        print(f"{tag:6} {t:8.3f} {effective_gbs(t):9.2f} {1-t/mid['base']:9.2%}"
+              f" {stats['v_mov_b32_dpp']:10} {stats['v_add_f32_dpp']:8} {stats['sgpr_spill_count']:12}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path, nargs="?", default=Path("results"))
     parser.add_argument("--extra", type=Path, action="append", default=[], help="another timing.csv")
+    parser.add_argument("--source", type=Path, help="optional source_probe.py JSON, timed independently")
     args = parser.parse_args()
     att = validate(args.directory)
     rows = read(args.directory / "timing.csv")
@@ -49,17 +80,21 @@ def main():
         raise ValueError("Invalid timing values")
     mid = {tag: median(v) for tag, v in us.items()}
     print(f"{len(rows)} rounds, microseconds per call. Positive percentages mean lower latency.")
-    print("tag      p50       min       max   vs base     vs U     VALU/wave")
+    print(f"B=256, MTP=accepted=7, {model_bytes():,} logical bytes per call. GB/s uses decimal units.")
+    print("tag      p50       min       max   vs base     vs U     VALU/wave      GB/s   BW gain")
     for tag in TAGS:
         v = us[tag]
         t = mid[tag]
         print(f"{tag:4} {t:9.3f} {min(v):9.3f} {max(v):9.3f} {1-t/mid['base']:9.2%}"
-              f" {1-t/mid['U']:8.2%} {float(att[tag]['VALU']):12.1f}")
+              f" {1-t/mid['U']:8.2%} {float(att[tag]['VALU']):12.1f}"
+              f" {effective_gbs(t):9.2f} {mid['base']/t-1:9.2%}")
     for a, b in [("base", "B"), ("base", "X"), ("U", "UB"), ("U", "UX"),
                  ("UB", "UBX"), ("UX", "UBX"), ("U", "UBX"), ("base", "UBX")]:
         wins = sum(x > y for x, y in zip(us[a], us[b]))
         print(f"{a:4} -> {b:4} {mid[a]-mid[b]:7.3f} us saved, {1-mid[b]/mid[a]:.2%}, "
               f"faster in {wins}/{len(rows)} rounds")
+    if args.source:
+        source_table(args.source)
 
 
 if __name__ == "__main__":

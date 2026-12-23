@@ -1,121 +1,197 @@
-# KDA Decode 的三项 LLIR 优化 · B=256，MTP=7
+# KDA Decode 归约优化实测 · B=256，MTP=7
 
-在同一张 gfx950 上，原版 Gluon 内核耗时 **679.271 µs**。仅拆包 DPP 后为 **649.208 µs**，继续合并部分行广播、精简 8-lane 归约后为 **633.105 µs**。相对原版少 **46.166 µs（6.80%）**，相对拆包版再少 **16.103 µs（2.48%）**。这是单次 GPU kernel 的时间，未测端到端生成速度。
+**三项 LLIR 改写一起用，单次内核耗时从 679.271 降到 633.105 µs，有效带宽从 2,322.75 升到 2,492.13 GB/s。** 如果已经做了 DPP 拆包，再加广播合并和 8-lane 归约还能省 16.103 µs。第 4 节另测了直接修改 Gluon 源码能取得的效果。
 
-已有 DPP 拆包时，优先尝试 8-lane 改写，单加这一项省 10.122 µs。再叠加广播合并仍能省 5.980 µs。若对浮点加法顺序有严格要求，先看广播合并。它单独应用时，三个种子下所有检查项与原版的最大绝对差均为零。
+## 1. 测试环境
 
-## 1. 八个版本怎么比
+| 项目 | 本次配置 |
+|---|---|
+| 硬件 | 单卡 AMD gfx950，256 CU，wave64，容器仅挂载该卡，未锁频 |
+| 软件 | ROCm 7.2.4，PyTorch `2.10.0+rocm7.2.4.git3d3aa833`，Triton 3.8.0（Gluon），Python 3.12 |
+| 输入 | B=256，H=HV=64，K=64，V=128。输入 BF16，State FP32，启用输出归一化 |
+| 解码路径 | 每个请求回放上轮已接受的 7 个草稿，再处理本轮 1 个 bonus 和 7 个新草稿。无短 prefill |
+| 工作划分 | 网格 `[64, 256]`。一个 CTA 处理一个请求的一个 head，两个 wave 分担 `State[128, 64]` |
+| 主实验 | 同一次 Gluon 编译产出的 LLVM IR（LLIR），原版加三项改动的所有组合。两次独立进程，各 8 轮 |
+| 采样范围 | PyTorch profiler 计 GPU kernel 时间。计时时关闭 ATT，另用 rocprofv3 采集指令轨迹 |
 
-固定 batch 为 256。下表的字母只代表改动。**B** 指部分行广播合并（broadcast），**X** 指 8-lane 归约的 XOR 配对，**U** 指 DPP 拆包（unpack）。例如 UX 表示先拆包，再换 8-lane 归约树。
+<details>
+<summary>计时、公平性与正确性检查</summary>
 
-| 版本 | 改动 | 第一次中位数 µs | 复测中位数 µs | 合并 16 轮中位数 µs | 较原版耗时降低 | 较 U 额外降低 |
+[bench.py](bench.py) 在 `HIPBackend.make_amdgcn` 入口取得 LLIR 和编译选项。原版直接用 Gluon 的编译产物，其余版本用相同选项重编，再在同一进程中切换函数指针。两次计时与 ATT 采集的对应 HSACO 按 SHA-256 核对一致。
+
+每次进程内让 8 个版本轮流出现在每个测试顺序位置。轮换 42 套独立输入，每次切换版本前还原可写池和输出，预热 2 次。每轮每版记录 101 次调用，去掉第一次，按 1.5×IQR 过滤异常值后取均值。主表直接取 16 个轮次值的中位数。时间不含主机发射开销，不能直接推断端到端生成吞吐。
+
+[参考实现](kda_decode_recurrent_torch.py) 使用相同初值，逐项检查最大绝对误差小于 0.02。主实验 8 版 × 3 个种子（0、1、2）全部通过。
+
+| 检查项 | 全部版本和种子中最大的绝对误差 |
+|---|---:|
+| output | 0.0078125 |
+| recurrent State | 3.5763e−7 |
+| cs_q、cs_k、cs_v、conv_spec_cache_qk、conv_spec_cache_v | 0 |
+| kg_cache | 0.001953125 |
+| v_cache | 0.0078125 |
+| beta_cache | 0.000244141 |
+
+比较的是固定输入形状的单次执行。长序列累积误差、混合接受数和其他硬件尚未验证。[完整误差与编译信息](results/check.json)
+
+</details>
+
+## 2. 当前实现提升了多少
+
+**U** 代表 DPP 拆包，**B** 代表部分行广播合并，**X** 代表 8-lane 归约改写。版本名中的 B 表示 broadcast，所有版本的 batch 都是 256。
+
+| 版本 | 启用的改动 | 耗时 µs ↓ | 有效带宽 GB/s ↑ | 较原版耗时降低 | 较原版带宽提升 | 较 U 再省时间 |
 |---|---|---:|---:|---:|---:|---:|
-| base | 原始 Gluon | 679.291 | 679.197 | 679.271 | — | — |
-| B | 部分行广播 | 674.414 | 674.266 | 674.287 | 0.73% | — |
-| X | 8-lane 归约 | 666.727 | 666.465 | 666.618 | 1.86% | — |
-| BX | 广播 + 归约 | 660.797 | 660.209 | 660.558 | 2.75% | — |
-| U | DPP 拆包 | 649.236 | 649.081 | 649.208 | 4.43% | — |
-| UB | 拆包 + 广播 | 642.838 | 642.614 | 642.727 | 5.38% | 1.00% |
-| UX | 拆包 + 归约 | 639.095 | 639.086 | 639.086 | 5.92% | 1.56% |
-| **UBX** | **三项全部启用** | **633.215** | **632.880** | **633.105** | **6.80%** | **2.48%** |
+| base | 原始 Gluon | 679.271 | 2,322.75 | — | — | — |
+| B | 广播 | 674.287 | 2,339.92 | 0.73% | 0.74% | — |
+| X | 8-lane | 666.618 | 2,366.84 | 1.86% | 1.90% | — |
+| BX | 广播 + 8-lane | 660.558 | 2,388.56 | 2.75% | 2.83% | — |
+| U | DPP 拆包 | 649.208 | 2,430.31 | 4.43% | 4.63% | — |
+| UB | 拆包 + 广播 | 642.727 | 2,454.82 | 5.38% | 5.69% | 6.481 µs（1.00%） |
+| UX | 拆包 + 8-lane | 639.086 | 2,468.81 | 5.92% | 6.29% | 10.122 µs（1.56%） |
+| **UBX** | **全部** | **633.105** | **2,492.13** | **6.80%** | **7.29%** | **16.103 µs（2.48%）** |
 
-耗时降低比例按 `1 − 新耗时 / 对照耗时` 计算。合并列直接取 16 个轮次值的中位数。B 对 base、X 对 base、UB 对 U、UX 对 U、UBX 对 U 均在 16/16 个同轮比较中更快。两次实验未锁频，结果限于该设备和输入。
+对已经拆包的版本，优先尝试 X，再加 B。与 U 相比，UB、UX、UBX 在 16/16 个对应轮次中都更快。两次进程的 base 中位数分别为 679.291 和 679.197 µs，UBX 为 633.215 和 632.880 µs。
 
-[首轮数据](results/first_run.csv) · [复测数据](results/timing.csv) · [逐项误差与二进制 SHA-256](results/check.json) · [ATT 摘要](results/att.csv) · [全部 opcode](results/opcodes.csv)
+### 带宽怎么算
 
-## 2. 一个 CTA 里，哪些地方要做归约
+采用原 decode 基准的 `model_bytes` 口径，统计一次调用必须处理的逻辑数据量。**有效带宽是算法字节量除以实测耗时，实际 HBM 读写流量还受缓存命中和重复访问影响。** 本次没有采集 HBM 流量计数器。
 
-这次每个请求都接受上轮的 7 个草稿，再处理本轮 1 个 bonus 和 7 个新草稿。`H = HV = 64`，`K = 64`，`V = 128`。网格为 `64 × 256`，一个 CTA 负责一个请求的一个 head，包含两个 64-lane wave。一个 lane 是 wave 中的一条并行执行通道。
-
-```text
-                       一个 CTA 负责的 State[V=128, K=64]
-                     ┌───────────────────────────────────┐
-wave 0 负责 64 行     │  每行 K=64，由 8 个 lane 共同计算  │
-                     ├───────────────────────────────────┤
-wave 1 负责 64 行     │  每个 lane 先处理 8 个 K 元素     │
-                     └───────────────────────────────────┘
-        回放 7 次更新 → bonus 更新并读出 → 7 个草稿从提交态读出
-```
-
-**两种归约的范围不同。** State 乘向量时，同一行的 8 个 lane 各自算出部分和，再相加得到一个数，X 改这里。计算 Q/K 范数和草稿间点积时，需要把 64 个 lane 的值汇总，B 改它的最后两行间传递。U 影响这两条路径里被打包的加法。
-
-### B · 为什么能把部分行广播合进加法
-
-AMD 的 DPP 允许向量指令从其他 lane 取一个操作数。先看一个 wave 的 4 行，这里的“行”是 **每 16 个 lane 一组的硬件分组**，与 State 的矩阵行含义不同。设每行最后一个 lane 已有该行的小计。
+| 一条请求的数据 | 计算方式 | 字节 |
+|---|---|---:|
+| State 读写 | 2 × 64 × 128 × 64 × 4 | 4,194,304 |
+| Q/K/V 卷积权重 | (4096 + 4096 + 8192) × 4 taps × 4 | 262,144 |
+| 卷积历史读写 | 2 × 3 × (4096 + 4096 + 8192) × 2 | 196,608 |
+| 本轮输入、门控和输出 | 8 × 73,856 | 590,848 |
+| 读取已接受的草稿缓存 | 7 × 65,664 | 459,648 |
+| 写入新草稿缓存 | 7 × 65,664 | 459,648 |
+| **合计** | **每请求** | **6,163,200** |
 
 ```text
-lane             15          31          47          63
-行内小计          a           b           c           d
-row_bcast:15     ·         a + b         ·         c + d
-row_bcast:31     ·           ·           ·       (a+b)+(c+d)
-readlane 63                                          ↑
+一次调用       = 256 × 6,163,200 = 1,577,779,200 B
+有效带宽 GB/s  = 1,577,779,200 / (耗时 µs × 1,000)
+UBX           = 1,577,779,200 / (633.105 × 1,000) ≈ 2,492.13 GB/s
+耗时降低       = 1 − 新耗时 / 原耗时
+带宽提升       = 原耗时 / 新耗时 − 1
 ```
 
-第一步只需要第 1、3 行的结果。原 LLIR 用 `row_mask=0xa` 保留另外两行的旧值。检查了这份 LLIR 的 45 条路径，第二次广播只需要 lane 31 向 lane 63 提供前半和，最终只读 lane 63。把第一步旧值换成 `poison`，并把行掩码扩大为 `0xf`，让编译器有机会把取数合进加法。其他行的中间值可以变化。若其他消费者还读取这些行，此改法就不成立。
+[首轮计时](results/first_run.csv) · [复测计时](results/timing.csv) · [带宽计算脚本](summary.py)
 
-```llvm
-; base，摘自编号 %2362 的指令，省略调试信息
-%2362 = tail call float @llvm.amdgcn.update.dpp.f32(float %2361, float %2361, i32 322, i32 10, i32 15, i1 true)
-; B
-%2362 = tail call float @llvm.amdgcn.update.dpp.f32(float poison, float %2361, i32 322, i32 15, i32 15, i1 true)
+```bash
+# 本目录下直接复算主表，只需 Python 标准库
+python3 summary.py --extra results/first_run.csv
 ```
 
-```asm
-; ATT 中的代表片段，寄存器分配随版本变化
-; base
-v_mov_b32_dpp v18, v18 row_bcast:15 row_mask:0xa bank_mask:0xf bound_ctrl:1
-v_add_f32_e32 v17, v18, v17
-; B
-v_add_f32_dpp v0, v0, v0 row_bcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1
+## 3. 三项优化具体改了什么
+
+一个 wave 有 64 个 lane。DPP（Data Parallel Primitives）让一条向量指令从其他 lane 取数。这里的关键是**一次加法能不能顺带取到邻居的值**。B 和 X 分别处理不同大小的归约，U 则影响它们能否与加法合并。
+
+| Gluon 在算什么 | 谁把部分和相加 | 对应优化 |
+|---|---|---|
+| Q/K 的平方和、草稿折叠中的点积 | 64 个 lane 各有一个值，汇总后只读 lane 63 | B |
+| State 的一行乘以 K 维向量 | 8 个 lane 各处理 8 个 K 元素，再合成一个结果 | X |
+| 以上路径中被成对打包的 FP32 加法 | 后端决定能否把跨 lane 取数和加法合并 | U |
+
+下面的 LLIR diff 取自本次编译产物，略去 `!dbg`。汇编展示对应的局部指令，分配到的寄存器号会随版本变化。[改写脚本](rewrite.py) 按指令主体指纹和命中数检查版本，只对这份已核对的内核生效。
+
+### 3.1 U · 只拆消费 DPP 结果的打包加法
+
+**单独启用省 30.063 µs，耗时降低 4.43%。** `v_pk_add_f32` 能同时加两组 FP32，但在 gfx950 上无法直接带 DPP 取数。如果两项都要先从其他 lane 搬过来，就需要两条搬运再加一条打包加法。拆成两条标量加法后，每条都能直接取数。
+
+![DPP 拆包前需要两条搬运和一条打包加法，拆包后可用两条带 DPP 的加法](figures/dpp-unpack.svg)
+
+#### LLIR diff
+
+以 `%770` 为例。先提取两个向量的第 0、1 项，分别相加，再拼回相同形状，让下游仍能使用原编号。
+
+```diff
+- %770 = fadd <2 x float> %768, %769
++ %u770_a0 = extractelement <2 x float> %768, i64 0
++ %u770_a1 = extractelement <2 x float> %768, i64 1
++ %u770_b0 = extractelement <2 x float> %769, i64 0
++ %u770_b1 = extractelement <2 x float> %769, i64 1
++ %u770_s0 = fadd float %u770_a0, %u770_b0
++ %u770_s1 = fadd float %u770_a1, %u770_b1
++ %u770_v = insertelement <2 x float> poison, float %u770_s0, i64 0
++ %770 = insertelement <2 x float> %u770_v, float %u770_s1, i64 1
 ```
 
-**只改 B 时，45 处中有 29 处合并。** 其余 16 处仍是 DPP 搬运，受打包加法限制。先做 U 再做 B，45 处全部合并。另外，两组实验中普通 VGPR 间复制均减少 45 条。于是 B 对 base 每 wave 少 74 条 VALU，UB 对 U 少 90 条。
+**怎么筛选。** 沿 `insertelement`、`shufflevector`、`bitcast` 向上追溯最多 6 层，只拆至少一个操作数来自 DPP 的 `fadd <2 x float>`。共改 181 处，保留原来的浮点标志。组合版本先做 U，避免 X 改完以后影响识别。
 
-### X · 为什么能省掉一次 8-lane 重排
+**ATT 验证。** base → U，每 wave 的 DPP mov 少 326，DPP add 多 326，packed add 少 196。普通加法多 82，VGPR 复制少 81，packed FMA 少 8，合计 VALU 少 203。静态改写次数和运行时节省的指令数不能一一对应。
 
-原来第一轮想拿到 `lane XOR 4` 的值。硬件先在 8 个 lane 内镜像（XOR 7，控制码 321），再把四元组反转（XOR 3，控制码 27），两次合起来得到 XOR 4。第二、三轮分别交换 XOR 2 和 XOR 1。
+### 3.2 B · 合并行广播和加法
 
-```text
-目标 lane      0 1 2 3 4 5 6 7
-原第一轮来源   4 5 6 7 0 1 2 3    XOR 7 再 XOR 3
-新第一轮来源   7 6 5 4 3 2 1 0    只做 XOR 7
+**单独启用省 4.984 µs。在 U 上启用省 6.481 µs。** DPP 把一个 wave 分成 4 行，每行 16 个 lane。这里的行指硬件分组，与 State 的矩阵行是两个概念。
 
-跟踪新树的 lane 0
-第一轮  (0+7)
-第二轮  (0+7) + (2+5)
-第三轮 [(0+7) + (2+5)] + [(1+6) + (3+4)]
+![行末小计 a、b、c、d 在 lane 31 和 63 合并，最终只读 lane 63](figures/row-broadcast.svg)
+
+行内先经过 `row_shr:8/4/2/1` 得到四个小计。`row_bcast:15` 把 lane 15、47 的小计送到后面一行，lane 31 和 63 得到两份半和。随后 `row_bcast:31` 让 lane 63 加上 lane 31 的值，`readlane 63` 读出总和。
+
+#### LLIR diff
+
+```diff
+- %2362 = tail call float @llvm.amdgcn.update.dpp.f32(float %2361, float %2361, i32 322, i32 10, i32 15, i1 true)
++ %2362 = tail call float @llvm.amdgcn.update.dpp.f32(float poison, float %2361, i32 322, i32 15, i32 15, i1 true)
 ```
 
-图中的数字代表 lane 编号。XOR 7、2、1 的所有子集异或结果恰好覆盖 0 到 7，所以每个 lane 仍收齐八份部分和。**浮点加法顺序变了**，需要接受数值误差并单独验证。
+`322` 表示 `row_bcast:15`。行掩码 `10 = 0xa` 仅更新第 1、3 行，原先第一个参数负责给第 0、2 行保留旧值。把行掩码改为 `15 = 0xf`，并把旧值设为 `poison`，便可以去掉保存旧值的复制。**前提是之后只消费 lane 31 和 63 构成的结果链。** 如果其他 lane 也要读旧值，就不能这样改。
 
-```llvm
-; base
-%760 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %759, i32 321, i32 15, i32 15, i1 true)
-%761 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %760, i32 27, i32 15, i32 15, i1 true)
-; X 保留 %760，将第二行替换为恒等操作，维持 LLVM 数字 SSA 编号
-%761 = or i32 %760, 0
+#### 汇编 diff 与 ATT
+
+```diff
+- v_mov_b32_dpp v18, v18 row_bcast:15 row_mask:0xa bank_mask:0xf bound_ctrl:1
+- v_add_f32_e32 v17, v18, v17
++ v_add_f32_dpp v0, v0, v0 row_bcast:15 row_mask:0xf bank_mask:0xf bound_ctrl:1
 ```
 
-**为什么静态改了 104 对，ATT 却少了 128 次重排？** 回放循环按 3 展开，主循环和余数路径有 32 个静态位置。本例实际回放 7 次，每次 8 个位置。其余两段走固定路径。
+| 对照 | 45 次广播中合进加法的次数 | 独立广播搬运还剩 | 普通 VGPR 复制减少 | VALU 减少 |
+|---|---:|---:|---:|---:|
+| base → B | 29 | 16 | 45 | 74 |
+| U → UB | 45 | 0 | 45 | 90 |
 
-| State 归约位置 | LLIR 静态位置 | 每 wave 动态执行 |
+原版还有 16 处受打包加法限制。U 解除限制后，B 的 45 次行广播全部能合进加法。45 个静态位置中，28 处对应[草稿间点积](kda_decode_mtp_gluon_kernels.py#L1401)，16 处对应 [Q/K 归一化](kda_decode_mtp_gluon_kernels.py#L498)，另 1 处的调试信息指向[循环初始化](kda_decode_mtp_gluon_kernels.py#L1289)。
+
+### 3.3 X · 8-lane 归约少做一次重排
+
+**单独启用省 12.653 µs。在 U 上启用省 10.122 µs。** 原来的首轮需要 `lane XOR 4`。硬件先在 8 个 lane 内镜像（XOR 7），再在 4 个 lane 内反转（XOR 3）。因为 `7 XOR 3 = 4`，两次操作才能得到所需的第一组伙伴。
+
+![把首轮 XOR 4 改成 XOR 7，下一轮 XOR 2，最后一轮 XOR 1，仍可得到八项和](figures/eight-lane.svg)
+
+**为什么仍然正确。** 直接让 lane 0 先和 7 相加，第二轮合入 2 和 5，第三轮合入 1、6、3、4。每个输入恰好出现一次。其他 lane 也满足这一点，因为 7、2、1 的八种子集异或值刚好覆盖 0 到 7。浮点加法顺序改变，结果可能有舍入差异。
+
+#### LLIR diff
+
+```diff
+  %760 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %759, i32 321, i32 15, i32 15, i1 true)
+- %761 = tail call i32 @llvm.amdgcn.update.dpp.i32(i32 poison, i32 %760, i32 27, i32 15, i32 15, i1 true)
++ %761 = or i32 %760, 0
+```
+
+`321` 是镜像，`27` 是四元反转。`or 0` 仅维持 LLVM 数字 SSA 编号，后端会消除它。后续两轮 XOR 2 和 XOR 1 保持不变。
+
+#### 汇编 diff 与 ATT
+
+```diff
+- v_mov_b32_dpp v95, v96 row_half_mirror row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_add_f32_dpp v95, v95, v96 quad_perm:[3,2,1,0] row_mask:0xf bank_mask:0xf bound_ctrl:1
++ v_add_f32_dpp v95, v96, v96 row_half_mirror row_mask:0xf bank_mask:0xf bound_ctrl:1
+```
+
+上例取自 U 和 UBX。对比 U → UX，四元反转从 128 次降至 0，128 次镜像全部并入 DPP add。对比 base → X，同样省 128 条 DPP mov，但镜像中只有 64 次并进加法，另外 64 次仍然是独立搬运。
+
+**为什么只改了 104 对指令，每个 wave 却少了 128 次重排？** 回放循环按 3 展开，LLIR 同时含主循环和余数路径。实际运行时接受了 7 个草稿，循环体会重复执行。
+
+| 位置 | 静态改写点 | 动态执行次数 / wave |
 |---|---:|---:|
-| [回放已接受草稿](kda_decode_mtp_gluon_kernels.py#L1084) 的 `_step_half` | 32 | 7 × 8 = 56 |
+| [回放已接受草稿](kda_decode_mtp_gluon_kernels.py#L1084) | 32 | 7 × 8 = 56 |
 | [bonus 更新和读出](kda_decode_mtp_gluon_kernels.py#L329) | 8 + 8 | 16 |
 | [两个 V 半区的草稿读出](kda_decode_mtp_gluon_kernels.py#L1412) | 28 + 28 | 56 |
-| 合计 | **104** | **128** |
+| **合计** | **104** | **128** |
 
-`sites.py` 沿 LLIR 的 `inlinedAt` 链回溯源码。广播的 45 处里有 28 处落在[草稿间点积](kda_decode_mtp_gluon_kernels.py#L1401)，16 处在 [Q/K 归一化](kda_decode_mtp_gluon_kernels.py#L498)，另 1 处的调试位置指向[草稿循环初始化](kda_decode_mtp_gluon_kernels.py#L1289)。调试行号可能随优化移动。
+### 3.4 合在一起看 ATT
 
-### U · 为什么拆掉打包加法反而更快
-
-gfx950 的 `v_pk_add_f32` 一条能做两次 FP32 加法，但不能直接带 DPP 取数。若两份输入各需跨 lane 搬运，就可能出现“两条搬运 + 一条打包加法”。拆成标量后，后端有机会生成两条 `v_add_f32_dpp`，每条同时完成取数和加法。
-
-[rewrite.py](rewrite.py) 仅拆 181 个输入可追溯到 DPP 的 `fadd <2 x float>`，保留浮点标志，再把结果拼回原向量。组合版本先做 U，确保各版本根据同一份输入图选择拆包位置。
-
-## 3. ATT 实际执行了什么
-
-每个版本用 rocprofv3 单独采集一次，选择匹配内核的第 10 次派发、目标 CU 1、SE mask `0x1`。解析 128 个完整 wave（UX 为 130 个）。下表把所有解码事件按指令名累计，再除以该版本 wave 数。VALU 按 `v_` 前缀统计，复制只统计 `v_mov_b32_e32 vN, vM`。总数使用解码器事件口径，包含其记录的 barrier 事件。
+每个版本单独采集一次，选择匹配内核的第 10 次派发，目标 CU 1，SE mask `0x1`。每版解码 128 个完整 wave，UX 为 130 个。下表为各类指令累计命中数除以 wave 数。VALU 按 `v_` 前缀统计，复制仅计 `v_mov_b32_e32 vN, vM`。总事件沿用解码器的 barrier 计数口径。
 
 | 版本 | 总事件 | VALU | DPP mov | DPP add | packed add | VGPR 复制 | s_nop | s_waitcnt |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -128,62 +204,104 @@ gfx950 的 `v_pk_add_f32` 一条能做两次 FP32 加法，但不能直接带 DP
 | UX | 5972 | 4179 | 80 | 590 | 257 | 278 | 272 | 147 |
 | UBX | 5891 | 4089 | 35 | 635 | 257 | 233 | 281 | 147 |
 
-- **base → U**。DPP mov 减少 326，DPP add 增加 326，packed add 减少 196。普通标量加法增加 82，VGPR 复制减少 81，packed FMA 减少 8。合计少 203 条 VALU。
-- **base → X**。四元组反转从 128 变为 0。镜像操作还在，64 次并进 DPP add，64 次仍用搬运。DPP mov 减少 128，普通复制减少 2，`s_nop` 减少 62。**U → UX** 时 128 次镜像都已能并进加法，DPP mov 同样减少 128，但 `s_nop` 多 1。两组的时间收益因此不能按固定的每条指令成本换算。
-- **U → UBX**。逐 wave 少 173 条 DPP mov、45 条普通复制，DPP add 增加 45，同时普通加法减少 45。净减少 **218 条 VALU**，`s_nop` 多 10，总事件少 208。VGPR 均为 216，SGPR 均为 100，编译器报告的 occupancy 均为 2，未观察到溢出。没有寄存器占用档位变化。
-- **base → UBX**。DPP mov 从 534 降至 35，VALU 减少 421（9.33%）。采样 wave 的跨度中位数从 51,544 降至 47,568 cycles。ATT 用于解释动态指令和调度变化，耗时来自关闭 ATT 的独立计时。
+从 **U 到 UBX**，DPP mov 减少 173，VGPR 复制减少 45。DPP add 增加 45，普通加法也刚好减少 45，净省 **218 条 VALU**。`s_nop` 多 10 条，总事件少 208。两版均为 216 VGPR、100 SGPR，编译器报告 occupancy 为 2，均无寄存器溢出。
 
-## 4. 实验条件与数值检查
+从 **base 到 UBX**，每 wave 少 421 条 VALU（9.33%），波前执行跨度中位数从 51,544 降至 47,568 cycles。每 wave 的指令数和整个网格的延迟衡量不同，不能用前者的降幅直接替代后者。
 
-- 单张 gfx950（256 CU，wave64），ROCm 7.2.4、PyTorch `2.10.0+rocm7.2.4.git3d3aa833`、Triton 3.8.0、Python 3.12。设备由容器单独挂载。输入 BF16，State FP32。使用原始 Gluon 启动参数，未修改生产入口。
-- [bench.py](bench.py) 在 Gluon 进入 `HIPBackend.make_amdgcn` 时拿到 LLIR 和选项。原版使用原编译产物，其他版本只改这份 LLIR，使用相同选项编译和装载，然后切换缓存 kernel 的函数指针。各版本的完整 LLIR、汇编与 HSACO 均可本地生成。指令主体指纹和匹配数量均受检查，避免对其他形状盲改。
-- 两个独立进程各测 8 轮，轮内以平衡顺序测齐 8 个版本，每个版本在每个顺序位置出现一次。轮换 42 套输入，每次切换前还原所有可写池和输出，预热 2 次。每轮每版使用 PyTorch profiler 记录 101 次调用，丢弃第一次，再用 1.5×IQR 过滤异常值，取剩余 GPU 时间均值。首轮、复测和 ATT 的对应 HSACO 按 SHA-256 校验一致。
-- [PyTorch 参考](kda_decode_recurrent_torch.py) 对照 3 个种子（0、1、2），每版用相同初值独立执行一次。24 组均满足每项最大绝对误差小于 `0.02`。下表取全部版本和种子的最大值。
+[每版 ATT 汇总](results/att.csv) · [逐 opcode 统计](results/opcodes.csv) · [从 LLIR 回溯源码](sites.py)
 
-| 对照参考的检查项 | 最大绝对误差 |
-|---|---:|
-| output | 0.0078125 |
-| recurrent State | 3.5763e−7 |
-| cs_q、cs_k、cs_v、conv_spec_cache_qk、conv_spec_cache_v | 0 |
-| kg_cache | 0.001953125 |
-| v_cache | 0.0078125 |
-| beta_cache | 0.000244141 |
+## 4. 能否直接改 Gluon 源码
 
-直接对比原版，X 的输出最大差 0.00390625，State 最大差 5.96e−8。UBX 分别为 0.0078125 和 1.79e−7。这里验证的是固定形状、全接受、随机输入的单次执行，尚未覆盖长序列误差累积、混合接受数、短 prefill 或其他硬件。
+**可以在固定布局下实现。** 这次在 Gluon 里显式写了两种归约，使用 `gl.inline_asm` 控制 DPP 指令，实测组合版耗时降低 **5.83%**。这条路径没有改 LLIR。原始 `gl.sum` 入口仍保留，实验只替换单独生成的内核副本。
 
-## 5. 如何复现
+### 4.1 三项优化各自能改到哪一层
 
-在本目录运行。只核算已提交的数字时，用 Python 标准库即可。
+| 优化 | Gluon 层可以做什么 | 边界 |
+|---|---|---|
+| U · 拆包 | 在选中的两种归约里直接发出标量 `v_add_f32_dpp`，绕开后端对这部分加法的打包 | 普通 `gl.sum` 不能保证精确控制 181 个打包点。若要通用地保留其他向量加法，应在编译器的向量化成本模型或后端做选择 |
+| B · 广播 | [_sum64](source_reductions.py#L9) 显式完成行内右移、两次全掩码广播和 `v_readlane_b32` | 要求一次完整 64-lane 归约，每个 lane 持有一项，最终只对外返回 lane 63 的标量 |
+| X · 8-lane | [_sum8](source_reductions.py#L54) 先做 lane 内求和，再按 XOR 7、2、1 跨 lane 相加 | 要求 State 半区的布局和寄存器排列与实验一致。更通用的做法是在归约生成阶段选择合法的配对顺序 |
 
-```bash
-python3 summary.py --extra results/first_run.csv
+#### 调用点 diff
+
+以回放、Q 归一化、草稿折叠为例，替换现有归约调用即可。所有调用点见 [source_probe.py](source_probe.py) 中的 `generate`。
+
+```diff
++ from source_reductions import _sum64, _sum8
+
+- coeff = gl.sum(state * ak[None, :], axis=1)
++ coeff = _sum8(state * ak[None, :])
+
+- qn = yq * (gl.rsqrt(gl.sum(yq * yq, axis=0) + 1e-6) * scale)
++ qn = yq * (gl.rsqrt(_sum64(yq * yq) + 1e-6) * scale)
+
+- c = fold_beta[t - b] * gl.sum(fold_k[t - b] * q, axis=0)
++ c = fold_beta[t - b] * _sum64(fold_k[t - b] * q)
 ```
 
-重新做实验需要上述 Gluon 环境、空闲的 gfx950 和足够显存。建议选定单卡。`run/` 和 `traces/` 都是本地生成目录。
+`_sum8` 处理一个 `[64, 64]` 的 V 半区。先把 K 维拆成 `[8 个 lane, 每 lane 8 个值]`。每个 lane 内先累加 8 个乘积，再由 [_exchange](source_reductions.py) 将 4 行独立的 DPP 加法交错发出。`_sum64` 对每个 wave 已经持有的完整 K 向量执行归约。两种实现都要处理指令依赖，尤其是 DPP 结果送入下一条 DPP 或 `v_readlane_b32` 的间隔。
+
+### 4.2 源码原型的独立实测
+
+同一张 gfx950、相同输入，四版交错测试 8 轮，每版轮换 42 套输入。每种源码改法同时控制了对应位置的标量加法，因此 **src8 与 X、src64 与 B 并非一一等价**。表中百分比只与本次重新编译的源码 base 比。最后三列为整份汇编的**静态计数**，与第 3 节的 ATT 动态计数分开看。
+
+| 源码版本 | 改动 | 耗时 µs | 有效带宽 GB/s | 耗时降低 | DPP mov | DPP add | SGPR spill |
+|---|---|---:|---:|---:|---:|---:|---:|
+| base | 原始 `gl.sum` | 680.278 | 2,319.32 | — | 487 | 215 | 0 |
+| src8 | 只替换 State 归约 | 645.593 | 2,443.92 | 5.10% | 154 | 444 | 38 |
+| src64 | 只替换 64-lane 归约 | 675.206 | 2,336.74 | 0.75% | 333 | 369 | 0 |
+| **both** | **替换两种归约** | **640.594** | **2,463.00** | **5.83%** | **0** | **598** | **36** |
+
+[源码版逐轮耗时、静态计数和误差](results/source.json) 中的 4 版 × 3 个种子均通过同样的 PyTorch 检查，最大输出误差 0.0078125，State 为 3.5763e−7。
+
+**为什么没有直接替换默认实现。** 组合版仍有 36 个 SGPR spill，汇编中可见 36 条 `v_writelane`，`ScratchSize` 为 0。DPP mov 虽然降到 0，寄存器周转和显式等待仍有代价。较早的试验中，省去读 lane 附近的等待会导致数值检查失败，等待过长也会让 64-lane 版本变慢。当前等待安排仅在本次设备、布局和输入下验证。
+
+建议先保留 gfx950、wave64、`K=64`、`V=128`、两个 wave、V 拆半、每行 8 lane 的特化分支，其余配置回到原始 `gl.sum`。要纳入默认实现，还应覆盖 0 到 7 个接受数、混合请求、跨轮 State 和历史缓存误差，并检查编译器升级后的寄存器分配与性能。
+
+### 4.3 复现与查看完整 diff
+
+<details>
+<summary>复算文中数字或重新运行源码原型</summary>
+
+在本目录执行。第一条命令无需 GPU。重新编译需第 1 节环境、空闲单卡及足够显存。
+
+```bash
+python3 summary.py --extra results/first_run.csv --source results/source.json
+export HIP_VISIBLE_DEVICES=0
+python3 source_probe.py --output run/source --rounds 8
+diff -u kda_decode_mtp_gluon_kernels.py run/source/both.py
+grep -E 'ScratchSize|[sv]gpr_spill_count|Occupancy' run/source/both.s
+python3 summary.py --extra results/first_run.csv --source run/source/source.json
+```
+
+`source_probe.py` 只在输出目录创建实验内核和汇编，并在进程退出前还原 launcher 指向的函数。`diff` 发现预期差异时会返回 1。
+
+</details>
+
+<details>
+<summary>复现八组 LLIR 实验和 ATT 分析</summary>
 
 ```bash
 export HIP_VISIBLE_DEVICES=0
 python3 bench.py --rounds 8 --output run
 python3 sites.py run/base.llir
-
-# 也可以只生成一个版本的手改 LLIR，逐行查看与原版的差异
 python3 rewrite.py run/base.llir UBX run/replay.llir
 cmp run/replay.llir run/UBX.llir
 diff -u run/base.llir run/B.llir | head -60
-```
 
-采集需要 rocprofv3 和包含 `librocprof-trace-decoder.so` 的目录。下面写入新的结果目录，保留仓库中的原始结果。
-
-```bash
+# 指向包含 librocprof-trace-decoder.so 的目录
 export ATT_LIBRARY_PATH=/path/to/trace-decoder/lib
 bash capture.sh
 python3 analyze.py --bench run --traces traces --results run/report
-python3 summary.py run/report
 
-# 可选复测，同一目录下保留独立结果
-python3 bench.py --rounds 8 --output run2
-python3 analyze.py --bench run2 --traces traces --results run2/report
-python3 summary.py run2/report --extra run/report/timing.csv
+# 复测并合并两组计时
+python3 bench.py --rounds 8 --output run/repeat
+python3 analyze.py --bench run/repeat --traces traces --results run/repeat/report
+python3 summary.py run/repeat/report --extra run/report/timing.csv
 ```
 
-`capture.sh` 默认采全部版本，单测可指定 `ATT_DIR=trace_x bash capture.sh X`。完整分析需要八份 trace。`analyze.py` 会拒绝与计时二进制不一致的采集。建议在同一路径和镜像下编译与采集，调试路径也可能影响哈希。若编译器生成的 IR 指纹变化，先核查 lane 63 的使用链、8-lane 归约结构和打包加法来源，再决定是否适配新版本。
+`capture.sh` 通过 rocprofv3 采集全部八版。重复采集时设置新的 `ATT_DIR`，并向 `analyze.py --traces` 传入同一路径。分析脚本检查计时与采集的二进制哈希。建议在同一路径、同一镜像编译，否则调试路径差异也可能改变哈希。
+
+若编译器生成的 LLIR 指纹发生变化，先重新核对 lane 63 的使用链、8-lane 归约和打包加法的来源。原来的匹配数不能单独证明改写仍然正确。
+
+</details>

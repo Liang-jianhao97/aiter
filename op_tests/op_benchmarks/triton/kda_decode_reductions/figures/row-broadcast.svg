@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="438" viewBox="0 0 1100 438" role="img" aria-labelledby="heading desc">
+<title id="heading">部分行广播  /  沿着最终读出的 lane 63 往回看</title>
+<desc id="desc">灰色位置不会影响最终值。放宽第一步的行掩码后，广播可以和加法合并。</desc>
+<defs>
+<marker id="arrow" markerWidth="7" markerHeight="7" refX="6.2" refY="3" orient="auto">
+<path d="M0 0 L6.2 3 L0 6Z" fill="#435974"/>
+</marker>
+</defs>
+<g font-family="Segoe UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+<rect x="0" y="0" width="1100" height="438" rx="18" fill="#f7f9fd"/>
+<rect x="30" y="24" width="46" height="41" rx="10" fill="#142947"/>
+<text x="53" y="53" font-size="25" text-anchor="middle" fill="white" font-weight="600">B</text>
+<text x="93" y="54" font-size="26" text-anchor="start" fill="#142947" font-weight="700">部分行广播  /  沿着最终读出的 lane 63 往回看</text>
+<text x="354" y="104" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">lane 15</text>
+<rect x="269" y="118" width="170" height="45" rx="10" fill="#e4ecff"/>
+<text x="354" y="148.66" font-size="24" text-anchor="middle" fill="#244cb6" font-weight="600">a</text>
+<rect x="269" y="212" width="170" height="45" rx="10" fill="#edf2f7"/>
+<text x="354" y="240.28" font-size="17" text-anchor="middle" fill="#435974" font-weight="600">不再使用</text>
+<text x="556" y="104" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">lane 31</text>
+<rect x="471" y="118" width="170" height="45" rx="10" fill="#e4ecff"/>
+<text x="556" y="148.66" font-size="24" text-anchor="middle" fill="#244cb6" font-weight="600">b</text>
+<rect x="471" y="212" width="170" height="45" rx="10" fill="#d7f5e9"/>
+<text x="556" y="241.98" font-size="22" text-anchor="middle" fill="#066b56" font-weight="600">a + b</text>
+<path d="M566 167 L566 207" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<path d="M354 167 L519 207" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<text x="758" y="104" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">lane 47</text>
+<rect x="673" y="118" width="170" height="45" rx="10" fill="#e4ecff"/>
+<text x="758" y="148.66" font-size="24" text-anchor="middle" fill="#244cb6" font-weight="600">c</text>
+<rect x="673" y="212" width="170" height="45" rx="10" fill="#edf2f7"/>
+<text x="758" y="240.28" font-size="17" text-anchor="middle" fill="#435974" font-weight="600">不再使用</text>
+<text x="960" y="104" font-size="19" text-anchor="middle" fill="#435974" font-weight="600">lane 63</text>
+<rect x="875" y="118" width="170" height="45" rx="10" fill="#e4ecff"/>
+<text x="960" y="148.66" font-size="24" text-anchor="middle" fill="#244cb6" font-weight="600">d</text>
+<rect x="875" y="212" width="170" height="45" rx="10" fill="#d7f5e9"/>
+<text x="960" y="241.98" font-size="22" text-anchor="middle" fill="#066b56" font-weight="600">c + d</text>
+<path d="M970 167 L970 207" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<path d="M758 167 L923 207" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<text x="43" y="148" font-size="20" text-anchor="start" fill="#142947" font-weight="600">行内小计</text>
+<text x="43" y="242" font-size="20" text-anchor="start" fill="#142947" font-weight="600">row_bcast:15</text>
+<text x="43" y="336" font-size="20" text-anchor="start" fill="#142947" font-weight="600">row_bcast:31</text>
+<path d="M556 262 L864 300" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<path d="M960 262 L960 300" fill="none" stroke="#435974" stroke-width="2.5" marker-end="url(#arrow)"/>
+<rect x="780" y="305" width="267" height="46" rx="10" fill="#066b56"/>
+<text x="913.5" y="335.48" font-size="22" text-anchor="middle" fill="white" font-weight="600">(a + b) + (c + d)</text>
+<text x="456" y="336" font-size="20" text-anchor="middle" fill="#066b56" font-weight="600">只读 lane 63</text>
+<rect x="28" y="371" width="1044" height="48" rx="10" fill="#e8eef8"/>
+<text x="550" y="402" font-size="20" text-anchor="middle" fill="#142947" font-weight="600">灰色位置不会影响最终值。放宽第一步的行掩码后，广播可以和加法合并。</text>
+</g>
+</svg>
