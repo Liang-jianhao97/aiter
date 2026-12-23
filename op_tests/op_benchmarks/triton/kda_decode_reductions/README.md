@@ -114,31 +114,70 @@ python3 summary.py --extra results/first_run.csv
 
 下面的 LLIR diff 取自本次编译产物，略去 `!dbg`。汇编展示对应的局部指令，分配到的寄存器号会随版本变化。[改写脚本](rewrite.py) 按指令主体指纹和命中数检查版本，只对这份已核对的内核生效。
 
-### 3.1 U · 只拆消费 DPP 结果的打包加法
+### 3.1 U · 为什么拆开 `fadd` 就能省掉 DPP 搬运？
 
-**单独启用省 19.678 µs，耗时降低 3.42%。** `v_pk_add_f32` 能同时加两组 FP32，但在 gfx950 上无法直接带 DPP 取数。如果两项都要先从其他 lane 搬过来，就需要两条搬运再加一条打包加法。拆成两条标量加法后，每条都能直接取数。
+**DPP 负责从别的 lane 取数，`fadd` 用取回的数做加法。** 在 gfx950 上，两项一起算的 `v_pk_add_f32` 不能直接带 DPP，必须先把两个数搬过来。拆成两条独立的 FP32 加法后，编译器可以让每条 `v_add_f32_dpp` 在做加法时顺手取数。这一处就从 **2 条搬运 + 1 条打包加法** 变成了 **2 条带 DPP 的加法**。
 
-![DPP 拆包前需要两条搬运和一条打包加法，拆包后可用两条带 DPP 的加法](figures/dpp-unpack.svg)
+#### 先看 `%2329` 的两个输入
 
-#### LLIR diff
-
-以 `%721` 为例。先提取两个向量的第 0、1 项，分别相加，再拼回相同形状，让下游仍能使用原编号。
-
-```diff
-- %721 = fadd <2 x float> %719, %720
-+ %u721_a0 = extractelement <2 x float> %719, i64 0
-+ %u721_a1 = extractelement <2 x float> %719, i64 1
-+ %u721_b0 = extractelement <2 x float> %720, i64 0
-+ %u721_b1 = extractelement <2 x float> %720, i64 1
-+ %u721_s0 = fadd float %u721_a0, %u721_b0
-+ %u721_s1 = fadd float %u721_a1, %u721_b1
-+ %u721_v = insertelement <2 x float> poison, float %u721_s0, i64 0
-+ %721 = insertelement <2 x float> %u721_v, float %u721_s1, i64 1
+```llvm
+%2329 = fadd <2 x float> %2328, %2322
 ```
 
-**怎么筛选。** 沿 `insertelement`、`shufflevector`、`bitcast` 向上追溯最多 6 层，只拆至少一个操作数来自 DPP 的 `fadd <2 x float>`。3.9 的 LLIR 命中 205 处，原 3.8 为 181 处。两份经过核查的 IR 各自按指纹校验命中数，保留原来的浮点标志。组合版本先做 U，避免 X 改完以后影响识别。
+这行里看不到 DPP，因为取数发生在生成 `%2328` 的指令里。`<2 x float>` 表示**每个 lane 里有两个 FP32 数**。假设 lane 31 的 `%2322` 是 `[10, 20]`，lane 63 的 `%2322` 是 `[1, 2]`。跟着 lane 63 看一次计算。
 
-**ATT 验证。** base → U，每 wave 的 DPP mov 减少 384，DPP add 增加 384，packed add 减少 240。普通加法增加 95，普通 `v_mov_b32_e32` 减少 119，其中 VGPR 间复制减少 117。标量与打包乘法的条数变化相抵，合计 VALU 减少 264。
+![lane 31 的两项经 DPP 得到 %2324 和 %2326，组装为 %2328，再加上 lane 63 本地的 %2322 得到 %2329](figures/dpp-unpack.svg)
+
+| lane 63 上的加法 | 从 lane 31 取回的值 | 本地值 | 结果 |
+|---|---|---|---|
+| 第 0 项 | `%2328[0] = %2324 = 10` | `%2322[0] = %2323 = 1` | `%2329[0] = 11` |
+| 第 1 项 | `%2328[1] = %2326 = 20` | `%2322[1] = %2325 = 2` | `%2329[1] = 22` |
+
+同一个编号在不同 lane 上可以有不同的值。例如 `%2323` 在 lane 31 是 10，在 lane 63 是 1。DPP 让 lane 63 同时用上这两个值。
+
+#### 实际 LLIR diff · 取数不变，拆开使用它的加法
+
+下面是 Triton 3.9 生成的 `base.llir` 与 `U.llir` 片段，只略去行尾的 `!dbg`。前六行在两版中完全相同。控制码 `323` 对应 `row_bcast:31`，两次 DPP 分别得到 `%2324` 和 `%2326`。`%2327` 先填第 0 项，空着的第 1 项在 `%2328` 中由 `%2326` 填上。
+
+```diff
+  %2323 = extractelement <2 x float> %2322, i64 0
+  %2324 = tail call float @llvm.amdgcn.update.dpp.f32(float poison, float %2323, i32 323, i32 15, i32 15, i1 true)
+  %2325 = extractelement <2 x float> %2322, i64 1
+  %2326 = tail call float @llvm.amdgcn.update.dpp.f32(float poison, float %2325, i32 323, i32 15, i32 15, i1 true)
+  %2327 = insertelement <2 x float> poison, float %2324, i64 0
+  %2328 = insertelement <2 x float> %2327, float %2326, i64 1
+- %2329 = fadd <2 x float> %2328, %2322
++ %u2329_a0 = extractelement <2 x float> %2328, i64 0
++ %u2329_a1 = extractelement <2 x float> %2328, i64 1
++ %u2329_b0 = extractelement <2 x float> %2322, i64 0
++ %u2329_b1 = extractelement <2 x float> %2322, i64 1
++ %u2329_s0 = fadd float %u2329_a0, %u2329_b0
++ %u2329_s1 = fadd float %u2329_a1, %u2329_b1
++ %u2329_v = insertelement <2 x float> poison, float %u2329_s0, i64 0
++ %2329 = insertelement <2 x float> %u2329_v, float %u2329_s1, i64 1
+```
+
+**为什么 LLIR 变长，机器指令反而变少？** `extractelement` 和 `insertelement` 描述向量的拆分与组装。沿着它们回溯，`%u2329_s0` 实际算的是 `%2324 + %2323`，`%u2329_s1` 算的是 `%2326 + %2325`。每条加法都能直接使用一次 DPP 的结果。最后组回 `%2329`，下游仍按原来的形状读取。汇编里无需为每一行拆装操作单独发一条指令。
+
+#### 实际汇编 diff · 看两条独立搬运去了哪里
+
+以下取自 `base.s` 和 `U.s`，只列这两项的取数与加法，省略穿插的调度、等待及读出指令。
+
+```diff
+- v_mov_b32_dpp v98, v92 row_bcast:31 row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_mov_b32_dpp v99, v93 row_bcast:31 row_mask:0xf bank_mask:0xf bound_ctrl:1
+- v_pk_add_f32 v[92:93], v[98:99], v[92:93]
++ v_add_f32_dpp v93, v93, v93 row_bcast:31 row_mask:0xf bank_mask:0xf bound_ctrl:1
++ v_add_f32_dpp v92, v92, v92 row_bcast:31 row_mask:0xf bank_mask:0xf bound_ctrl:1
+```
+
+以最后一行为例，两个源操作数都写成了 `v92`，但第一个经过 `row_bcast:31`，第二个取本地值。对 lane 63 来说，它算的是 `v92[31] + v92[63]`。**跨 lane 取数仍然发生，省掉的是把它单独搬到临时寄存器的指令。**
+
+#### 从这个例子回到整个内核
+
+- **改哪些加法。** [rewrite.py](rewrite.py) 沿 `insertelement`、`shufflevector`、`bitcast` 最多回溯 6 层，只拆至少一个操作数可追溯到 DPP 的 `fadd <2 x float>`，保留浮点标志。3.9 命中 205 处，3.8 命中 181 处。组合版本先做 U，避免 X 改写后影响识别。
+- **看同一种广播。** 在整份静态汇编中，带 `row_bcast:31` 的 DPP mov 从 18 条降到 0 条，DPP add 从 27 条增至 45 条。第 3.2 节处理的是前一步 `row_bcast:15` 的行掩码。
+- **看所有 DPP。** [ATT 动态统计](results/att.csv) 中，base → U 每 wave 的 DPP mov 从 573 降到 189，DPP add 从 225 增到 609，恰好一减一增各 384 条。计入打包加法和其他指令的变化后，VALU 净少 264 条。单独启用 U，耗时从 574.975 降到 555.297 µs，**降低 3.42%**。
 
 ### 3.2 B · 合并行广播和加法
 
