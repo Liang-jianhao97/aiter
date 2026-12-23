@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 360" width="1060" height="360" role="img" aria-labelledby="title desc">
+  <title id="title">H=64 · Next-chunk loads move ahead of the last 16 matrix instructions</title>
+  <desc id="desc">One wave, main loop. Baseline issues one A load after MFMA 47, the remaining A and eight g loads after 48. With wideIR, all ten loads issue between 32 and 33. The horizontal axis is instruction order, not elapsed time.</desc>
+  <rect width="1060" height="360" rx="14" fill="#f7f9fc"/>
+  <g font-family="Inter, Segoe UI, Arial, sans-serif" fill="#152842">
+    <text x="28" y="37" font-size="22" font-weight="700">Where do the next chunk’s A and g loads land?</text>
+    <text x="1030" y="36" font-size="15" font-weight="600" text-anchor="end" fill="#475d79">gfx950   /   H = 64   /   one wave</text>
+    <path d="M28 55H1032" stroke="#d9e1ec"/>
+    <g font-size="15" fill="#425675" font-weight="600" text-anchor="middle">
+      <text x="280" y="84">QG × h · K 0–63</text>
+      <text x="520" y="84">QG × h · K 64–127</text>
+      <text x="760" y="84">tril(A) × V</text>
+    </g>
+    <g font-size="19" font-weight="700">
+      <text x="28" y="131">Baseline</text>
+      <text x="28" y="244" fill="#016354">wideIR</text>
+    </g>
+    <g fill="#dce7fa">
+      <rect x="160" y="103" width="236" height="44" rx="6"/>
+      <rect x="400" y="103" width="236" height="44" rx="6"/>
+      <rect x="160" y="216" width="236" height="44" rx="6"/>
+      <rect x="400" y="216" width="236" height="44" rx="6"/>
+    </g>
+    <rect x="640" y="103" width="240" height="44" rx="6" fill="#e7e2fa"/>
+    <rect x="640" y="216" width="240" height="44" rx="6" fill="#d4f3ed" stroke="#1b8876"/>
+    <g text-anchor="middle" font-size="17" font-weight="600">
+      <text x="278" y="131">MFMA 1–16</text>
+      <text x="518" y="131">17–32</text>
+      <text x="760" y="131">33–48</text>
+      <text x="278" y="244">MFMA 1–16</text>
+      <text x="518" y="244">17–32</text>
+      <text x="760" y="244" fill="#015f50">33–48</text>
+    </g>
+    <g fill="none" stroke="#b64806" stroke-width="2.5" stroke-linejoin="round">
+      <path d="M865 102V162L848 180H818"/>
+      <path d="M880 102V153L901 174H912"/>
+    </g>
+    <g fill="#b64806">
+      <circle cx="865" cy="147" r="5"/><circle cx="880" cy="147" r="5"/>
+      <text x="808" y="185" text-anchor="end" font-size="16" font-weight="600">1 load after #47</text>
+      <text x="920" y="174" font-size="16" font-weight="600">9 loads</text>
+      <text x="920" y="193" font-size="15">after #48</text>
+    </g>
+    <path d="M638 214V277L620 292H604" stroke="#007766" stroke-width="3" fill="none"/>
+    <circle cx="638" cy="260" r="5" fill="#007766"/>
+    <text x="593" y="297" text-anchor="end" font-weight="700" font-size="17" fill="#016354">All 10 loads after #32</text>
+    <path d="M650 273V278H880V273" fill="none" stroke="#007766" stroke-width="1.5"/>
+    <text x="765" y="298" text-anchor="middle" fill="#016354" font-size="15">16 MFMAs still to issue</text>
+    <path d="M28 316H1032" stroke="#d9e1ec"/>
+    <text x="28" y="342" font-size="15" fill="#465c76">Markers count preceding MFMA instructions in the ISA. Spacing does not represent GPU cycles.</text>
+  </g>
+</svg>
