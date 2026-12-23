@@ -171,15 +171,91 @@ b_o = gl.amd.cdna4.mfma(b_A_masked, b_v, b_o)
 
 H=64 时，源码版和手改 LLIR 版都把下一块的 10 条加载提前到了第 32、33 条 MFMA 之间。第 2 节的 12 轮测试中，源码版每轮都略慢，耗时中位数为 194.8746 µs，手改版为 194.0635 µs，相差 **0.81 µs（约 0.42%）**。
 
-**主要差别在主循环第二道 `sched_barrier` 的插入位置。** 第一道边界都紧跟 MFMA #32。第二道边界在 [Gluon 源码](./kernel.py#L290-L293) 中紧挨着下一次 `mfma()` 调用，但编译器还要把 A、V 和累加器组装成 MFMA 所需的向量。[手改 LLIR](./bench.py#L26-L51) 时，这些操作已经展开，可以把边界放到组装完成之后。
+**差别在第二道 `sched_barrier` 放在组装输入之前还是之后。** 两版的第一道边界都紧跟 MFMA #32。
+
+```text
+Gluon 源码版    从 LDS 读 V → [sched_barrier] → 组装输入 → MFMA #33
+手改 LLIR 版    从 LDS 读 V → 组装输入 → [sched_barrier] → MFMA #33
+```
+
+- [Gluon 源码第 292–293 行](./kernel.py#L291-L293) 把边界放在 `mfma(b_A_masked, b_v, b_o)` 调用前。编译器展开这次调用时，会先生成 33 条组装输入的 LLIR，再生成 MFMA #33。
+- [手改 LLIR 的代码](./bench.py#L36-L49) 在主循环中用 `end = calls[offset + 32]` 定位到 MFMA #33，再用 `lines.insert(end, BARRIER)` 把边界插到这条指令前。此时 33 条组装指令已经排在边界之前。
+
+下面的 `−` 是源码版的边界（第 1110 行，`%996` 之前），`+` 是手改版的边界（第 1144 行，`%1028` 之后）。为方便阅读，省略部分操作数和重复的向量拼接指令。
+
+```diff
+--- h64-source.llir
++++ h64-wideIR.llir
+   %995 = tail call ... @llvm.amdgcn.ds.read.tr16.b64.v4bf16(...)
+-  tail call void @llvm.amdgcn.sched.barrier(i32 0)
+   %996 = insertelement <8 x bfloat> poison, bfloat %921, i64 0
+   %997 = insertelement <8 x bfloat> %996, bfloat %922, i64 1
+   ...                                       ; 组装 A，得到 %1003 和 %1011
+   %1012 = shufflevector ... %933, ... %935, ...   ; 组装 V
+   ...
+   %1028 = shufflevector ... %820, ... %822, ...   ; 组装累加器
++  call void @llvm.amdgcn.sched.barrier(i32 0)
+   %1029 = tail call ... @llvm.amdgcn.mfma.f32.16x16x32.bf16(...)  ; MFMA #33
+```
+
+<details>
+<summary>展开 H=64 的完整 LLIR 片段，查看边界跨过的全部 33 条指令</summary>
+
+以下片段仅去掉了行尾的 `!dbg` 调试标记。`%996` 到 `%1011` 用 16 条指令组装 A，`%1012` 到 `%1027` 用 16 条指令组装 V，`%1028` 用 1 条指令组装累加器。这 33 条指令在两版中完全相同。最后一行的 MFMA #33 直接读取 `%1012`、`%1003` 和 `%1028`。
+
+```diff
+--- h64-source.llir
++++ h64-wideIR.llir
+@@ -1109,36 +1110,36 @@
+   %995 = tail call <4 x bfloat> @llvm.amdgcn.ds.read.tr16.b64.v4bf16(ptr addrspace(3) nonnull %994)
+-  tail call void @llvm.amdgcn.sched.barrier(i32 0)
+   %996 = insertelement <8 x bfloat> poison, bfloat %921, i64 0
+   %997 = insertelement <8 x bfloat> %996, bfloat %922, i64 1
+   %998 = shufflevector <2 x bfloat> %923, <2 x bfloat> poison, <8 x i32> <i32 0, i32 1, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+   %999 = shufflevector <8 x bfloat> %997, <8 x bfloat> %998, <8 x i32> <i32 0, i32 1, i32 8, i32 9, i32 poison, i32 poison, i32 poison, i32 poison>
+   %1000 = shufflevector <2 x bfloat> %924, <2 x bfloat> poison, <8 x i32> <i32 0, i32 1, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+   %1001 = shufflevector <8 x bfloat> %999, <8 x bfloat> %1000, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 8, i32 9, i32 poison, i32 poison>
+   %1002 = shufflevector <2 x bfloat> %925, <2 x bfloat> poison, <8 x i32> <i32 0, i32 1, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+   %1003 = shufflevector <8 x bfloat> %1001, <8 x bfloat> %1002, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 8, i32 9>
+   %1004 = insertelement <8 x bfloat> poison, bfloat %926, i64 0
+   %1005 = insertelement <8 x bfloat> %1004, bfloat %927, i64 1
+   %1006 = shufflevector <2 x bfloat> %928, <2 x bfloat> poison, <8 x i32> <i32 0, i32 1, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+   %1007 = shufflevector <8 x bfloat> %1005, <8 x bfloat> %1006, <8 x i32> <i32 0, i32 1, i32 8, i32 9, i32 poison, i32 poison, i32 poison, i32 poison>
+   %1008 = shufflevector <2 x bfloat> %929, <2 x bfloat> poison, <8 x i32> <i32 0, i32 1, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+   %1009 = shufflevector <8 x bfloat> %1007, <8 x bfloat> %1008, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 8, i32 9, i32 poison, i32 poison>
+   %1010 = shufflevector <2 x bfloat> %930, <2 x bfloat> poison, <8 x i32> <i32 0, i32 1, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison, i32 poison>
+   %1011 = shufflevector <8 x bfloat> %1009, <8 x bfloat> %1010, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 8, i32 9>
+   %1012 = shufflevector <4 x bfloat> %933, <4 x bfloat> %935, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1013 = shufflevector <4 x bfloat> %937, <4 x bfloat> %939, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1014 = shufflevector <4 x bfloat> %941, <4 x bfloat> %943, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1015 = shufflevector <4 x bfloat> %945, <4 x bfloat> %947, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1016 = shufflevector <4 x bfloat> %949, <4 x bfloat> %951, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1017 = shufflevector <4 x bfloat> %953, <4 x bfloat> %955, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1018 = shufflevector <4 x bfloat> %957, <4 x bfloat> %959, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1019 = shufflevector <4 x bfloat> %961, <4 x bfloat> %963, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1020 = shufflevector <4 x bfloat> %965, <4 x bfloat> %967, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1021 = shufflevector <4 x bfloat> %969, <4 x bfloat> %971, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1022 = shufflevector <4 x bfloat> %973, <4 x bfloat> %975, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1023 = shufflevector <4 x bfloat> %977, <4 x bfloat> %979, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1024 = shufflevector <4 x bfloat> %981, <4 x bfloat> %983, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1025 = shufflevector <4 x bfloat> %985, <4 x bfloat> %987, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1026 = shufflevector <4 x bfloat> %989, <4 x bfloat> %991, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1027 = shufflevector <4 x bfloat> %993, <4 x bfloat> %995, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>
+   %1028 = shufflevector <2 x float> %820, <2 x float> %822, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
++  call void @llvm.amdgcn.sched.barrier(i32 0)
+   %1029 = tail call <4 x float> @llvm.amdgcn.mfma.f32.16x16x32.bf16(<8 x bfloat> %1012, <8 x bfloat> %1003, <4 x float> %1028, i32 0, i32 0, i32 0)
+```
+
+</details>
+
+**边界位置改变后，最终汇编有什么不同？**
 
 | H=64 主循环 | Gluon 源码版 | 手改 LLIR 版 |
 | --- | --- | --- |
-| 第二道边界在 LLIR 中的位置 | 组装输入前（`%996` 前） | 组装输入后，紧贴 MFMA #33（`%1029` 前） |
 | 第一条 A 加载的地址寄存器 | `v14` | `v10` |
 | 同一组累加值的两条 `v_pk_mul_f32` | 在 8 条 g 加载之后执行 | 在 8 条 g 加载之前执行 |
 
-两处落点之间的 33 条 LLIR 都用于组装向量。边界移动后，LLVM 可以重新安排哪些值先算、哪些寄存器可以提前复用。两版都使用 210 个 VGPR，均无溢出，但**具体的寄存器分配和指令顺序发生了变化**。例如，手改版先用 `v[14:17]` 做完两条缩放乘法，随后第 6 条 g 加载就能复用这组寄存器。
+边界移动后，LLVM 可以重新安排哪些值先算、哪些寄存器可以提前复用。两版都使用 210 个 VGPR，均无溢出，但**具体的寄存器分配和指令顺序发生了变化**。例如，手改版先用 `v[14:17]` 做完两条缩放乘法，随后第 6 条 g 加载就能复用这组寄存器。
 
 另一次对照实验从源码版导出的 LLIR 出发，只移动主循环的第二道边界，耗时从 194.60 µs 降到 193.87 µs，快了约 **0.73 µs**。只移动收尾部分的第二道边界，耗时变化约 0.02 µs。两处都对齐后，生成的机器码（`.text`）与手改版逐字节一致。这说明差异主要来自主循环的边界位置。指令地址布局也会影响性能，不能把全部差距归因于寄存器分配。
 
