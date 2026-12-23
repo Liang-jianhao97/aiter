@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="564" viewBox="0 0 1280 564" role="img" aria-labelledby="title desc">
+<title id="title">单独启用 X 时的两种镜像路径</title>
+<desc id="desc">每个 wave 的 128 次镜像中，64 次合进普通加法，另外 64 次先用 MOV 搬数。X.s 的打包加法实例中，lane 0 先把 lane 7 的 v90、v91 分别取到 v94、v95，再和本地 v90、v91 逐项相加。</desc>
+<defs>
+  <style>
+    text { font-family:"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif; text-anchor:middle; font-weight:600 }
+    .mono { font-family:Consolas,"DejaVu Sans Mono",monospace; font-weight:700 }
+    .arrow { fill:none; stroke-width:3.6; stroke-linecap:round; stroke-linejoin:round }
+  </style>
+  <marker id="tip-blue" markerWidth="4.2" markerHeight="4.2" refX="4" refY="2.1" orient="auto"><path d="M0 0 L4 2.1 L0 4.2 Z" fill="#1e56bd"/></marker>
+  <marker id="tip-orange" markerWidth="4.2" markerHeight="4.2" refX="4" refY="2.1" orient="auto"><path d="M0 0 L4 2.1 L0 4.2 Z" fill="#b04411"/></marker>
+  <marker id="tip-green" markerWidth="4.2" markerHeight="4.2" refX="4" refY="2.1" orient="auto"><path d="M0 0 L4 2.1 L0 4.2 Z" fill="#007261"/></marker>
+  <marker id="tip-steel" markerWidth="4.2" markerHeight="4.2" refX="4" refY="2.1" orient="auto"><path d="M0 0 L4 2.1 L0 4.2 Z" fill="#49647d"/></marker>
+</defs>
+<rect x="0" y="0" width="1280" height="564" rx="0" fill="#f5f8fc"/>
+<rect x="20" y="18" width="52" height="44" rx="11" fill="#162e4b"/>
+<text x="46" y="48" class="mono" style="font-size:26px;fill:white;text-anchor:middle">X</text>
+<text x="90" y="51" style="font-size:29px;fill:#162e4b;text-anchor:start;font-weight:700">只改配对顺序时，还有哪些搬运？</text>
+<text x="1254" y="48" style="font-size:21px;fill:#486079;text-anchor:end">ATT  ·  每个 wave 的 128 次镜像</text>
+<g id="X-fused">
+<rect x="16" y="78" width="1248" height="153" rx="16" fill="white" stroke="#d2dfed" stroke-width="1.2"/>
+<rect x="38" y="94" width="118" height="39" rx="10" fill="#d6f5ec"/>
+<text x="97" y="120.43" style="font-size:21px;fill:#007261;text-anchor:middle">64 次</text>
+<text x="176" y="122" style="font-size:23px;fill:#007261;text-anchor:start;font-weight:700">普通加法直接读 L7</text>
+<text x="1236" y="122" class="mono" style="font-size:20px;fill:#486079;text-anchor:end">v_add_f32_dpp  ·  row_half_mirror</text>
+<rect x="42" y="151" width="195" height="58" rx="10" fill="#eef3f9"/>
+<text x="139.5" y="187.26" style="font-size:22px;fill:#162e4b;text-anchor:middle">L7 的 v48</text>
+<path d="M241 180 H382" class="arrow" stroke="#007261" marker-end="url(#tip-green)"/>
+<rect x="386" y="151" width="430" height="58" rx="10" fill="#d6f5ec"/>
+<text x="601" y="187.26" style="font-size:22px;fill:#007261;text-anchor:middle">ADD   镜像取数，加上 L0 的 v48</text>
+<path d="M820 180 H964" class="arrow" stroke="#007261" marker-end="url(#tip-green)"/>
+<rect x="968" y="151" width="267" height="58" rx="10" fill="#eef3f9"/>
+<text x="1101.5" y="187.26" style="font-size:22px;fill:#162e4b;text-anchor:middle">写回 L0 的 v54</text>
+</g>
+<g id="X-packed">
+<rect x="16" y="247" width="1248" height="256" rx="16" fill="white" stroke="#d2dfed" stroke-width="1.2"/>
+<rect x="38" y="263" width="118" height="39" rx="10" fill="#ffeadb"/>
+<text x="97" y="289.43" style="font-size:21px;fill:#b04411;text-anchor:middle">64 次</text>
+<text x="176" y="291" style="font-size:23px;fill:#b04411;text-anchor:start;font-weight:700">打包加法得先取回两个数</text>
+<text x="1236" y="291" class="mono" style="font-size:20px;fill:#486079;text-anchor:end">2 × v_mov_b32_dpp   +   1 × v_pk_add_f32</text>
+<rect x="42" y="325" width="195" height="62" rx="10" fill="#eef3f9"/>
+<text x="139.5" y="363.26" style="font-size:22px;fill:#162e4b;text-anchor:middle">L7 的 v90</text>
+<path d="M241 356 H312" class="arrow" stroke="#b04411" marker-end="url(#tip-orange)"/>
+<rect x="316" y="325" width="323" height="62" rx="10" fill="#ffeadb"/>
+<text x="477.5" y="363.26" style="font-size:22px;fill:#b04411;text-anchor:middle">MOV   镜像到 L0 的 v94</text>
+<path d="M643 356 H719" class="arrow" stroke="#b04411" marker-end="url(#tip-orange)"/>
+<rect x="42" y="409" width="195" height="62" rx="10" fill="#eef3f9"/>
+<text x="139.5" y="447.26" style="font-size:22px;fill:#162e4b;text-anchor:middle">L7 的 v91</text>
+<path d="M241 440 H312" class="arrow" stroke="#b04411" marker-end="url(#tip-orange)"/>
+<rect x="316" y="409" width="323" height="62" rx="10" fill="#ffeadb"/>
+<text x="477.5" y="447.26" style="font-size:22px;fill:#b04411;text-anchor:middle">MOV   镜像到 L0 的 v95</text>
+<path d="M643 440 H719" class="arrow" stroke="#b04411" marker-end="url(#tip-orange)"/>
+<rect x="723" y="325" width="512" height="146" rx="12" fill="#f0f5fc" stroke="#d1dfef" stroke-width="1.2"/>
+<text x="979" y="357" style="font-size:21px;fill:#162e4b;text-anchor:middle">L0 只执行一条打包加法</text>
+<path d="M746 371h464" stroke="#d3dfec" stroke-width="1.5"/>
+<text x="979" y="407" class="mono" style="font-size:23px;fill:#1e56bd;text-anchor:middle">v90  ←  v90 + v94</text>
+<text x="979" y="449" class="mono" style="font-size:23px;fill:#1e56bd;text-anchor:middle">v91  ←  v91 + v95</text>
+</g>
+<text x="640" y="543" style="font-size:21px;fill:#486079;text-anchor:middle">橙色的两条 MOV 各取一个数，合计占 64 次独立镜像中的 2 次。</text>
+</svg>
