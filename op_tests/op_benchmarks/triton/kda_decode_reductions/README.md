@@ -594,24 +594,7 @@ D4                 K4·q4   ──→   K3·q4′  ──→   K2·q4″  ──
 
 D1 继续单独处理。D2、D3、D4 共用一组槽位，D5、D6、D7 再用同一组。下图中橙色节点各表示一次 CTA 同步。第一处让三个草稿一起换布局，第二处交换三份 RMSNorm 的平方和。
 
-```mermaid
-flowchart TD
-    A["D2 写 e、q 到槽 0"] --> L
-    B["D3 写 e、q 到槽 1"] --> L
-    C["D4 写 e、q 到槽 2"] --> L
-    L["① 两个 wave 到齐，读出三份 q、e"] --> Y["分别计算 State × q + e，先舍入到 BF16，再转回 FP32"]
-    Y --> W0["wave 0 为 D2、D3、D4 各算前 64 项的平方和"]
-    Y --> W1["wave 1 为 D2、D3、D4 各算后 64 项的平方和"]
-    W0 --> N["② 六个小计写完，两个 wave 都能读取"]
-    W1 --> N
-    N --> O["每稿只加自己的两个小计，再做归一化、门控和写出"]
-    classDef wait fill:#ffedd5,stroke:#ea580c,color:#7c2d12
-    classDef draft fill:#dbeafe,stroke:#3b82f6,color:#1e3a8a
-    classDef wave fill:#d1fae5,stroke:#059669,color:#064e3b
-    class L,N wait
-    class A,B,C draft
-    class W0,W1 wave
-```
+![D2、D3、D4 写入独立槽位后同步一次。两个 wave 各算每稿 64 项的平方和，六个小计写完后再同步一次。每个草稿只合并自己的两个小计。](figures/fold-land.svg)
 
 `feat_stage` 的起点仍是 LDS 的第 32,768 字节。下表是**相对起点的 FP32 元素下标**，每个元素 4 字节。`PLM=128`，每份 q 只占 64 项，后面留空对齐。
 
