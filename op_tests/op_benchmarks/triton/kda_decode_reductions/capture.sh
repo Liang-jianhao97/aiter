@@ -17,6 +17,6 @@ for tag in "$@"; do
     rocprofv3 --att --att-library-path "$ATT_LIBRARY_PATH" \
         --kernel-include-regex _kda_mtp_gluon_kernel --kernel-iteration-range 10-10 \
         --att-target-cu 1 --att-shader-engine-mask 0x1 -d "$dest" \
-        -- python3 -u bench.py --trace "$tag" --output "$dest/compiled" \
+        -- python3 -u bench.py --mtp "${MTP:-7}" --trace "$tag" --output "$dest/compiled" \
         2>&1 | tee "$dest/rocprof.log"
 done

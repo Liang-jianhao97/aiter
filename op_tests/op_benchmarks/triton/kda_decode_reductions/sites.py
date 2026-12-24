@@ -10,7 +10,8 @@ from rewrite import REVIEWED, fingerprint
 
 
 def count_sites(src):
-    if fingerprint(src) not in REVIEWED:
+    expected = REVIEWED.get(fingerprint(src))
+    if expected is None:
         raise ValueError("Expected the reviewed, unmodified base.llir")
     nodes = dict(re.findall(r"^!(\d+) = (.*)$", src, re.M))
     result = Counter()
@@ -32,7 +33,10 @@ def count_sites(src):
                 break
             location = parent[1]
         result[control, " -> ".join(chain)] += 1
-    if sum(result.values()) != 149:
+    totals = Counter()
+    for (control, _), count in result.items():
+        totals[control] += count
+    if totals != {"321": expected["X"], "322": expected["B"]}:
         raise ValueError("Incomplete debug metadata")
     return result
 

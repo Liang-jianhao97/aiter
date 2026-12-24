@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Three narrowly scoped LLIR ablations for one gfx950 Gluon specialization."""
+"""Three narrowly scoped LLIR ablations for reviewed gfx950 Gluon specializations."""
 
 import hashlib
 import re
@@ -67,8 +67,11 @@ HALF = re.compile(
 # Reject new dataflows even if the number of DPP instructions stays the same.
 # Ignore source paths, debug locations and other trailing instruction metadata.
 REVIEWED = {
-    "dbd59b7a1748a0db13e67eaccaa3dabc2e32a215dfd7a3f11efd97c0b1df45f6": 181,  # ROCm Triton 3.8, 7cb7b059
-    "d1590b1e2f9e2e2b808eefbc946bdd9cb36525efa9008b43779b6aad98a1a415": 205,  # ROCm Triton 3.9, 24d5394c
+    # MTP=7
+    "dbd59b7a1748a0db13e67eaccaa3dabc2e32a215dfd7a3f11efd97c0b1df45f6": dict(U=181, B=45, X=104),  # ROCm Triton 3.8, 7cb7b059
+    "d1590b1e2f9e2e2b808eefbc946bdd9cb36525efa9008b43779b6aad98a1a415": dict(U=205, B=45, X=104),  # ROCm Triton 3.9, 24d5394c
+    # MTP=3, ROCm Triton 3.9, 24d5394c
+    "f3c4378e7e970c9d8ab38afc4e21b4ad39803494d1303b0f4ca2b595449eb5d8": dict(U=131, B=15, X=72),
 }
 
 
@@ -98,7 +101,7 @@ def rewrite(src, tag):
     if "X" in tag:
         src, counts["X"] = HALF.subn(lambda m: m[1] + "or i32 " + m[2] + ", 0", src)
     for key, n in counts.items():
-        if n != {"B": 45, "X": 104, "U": REVIEWED[digest]}[key]:
+        if n != REVIEWED[digest][key]:
             raise RuntimeError(f"Review changed IR before experimenting: {key} matched {n}")
     return src, counts
 

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from rewrite import TAGS, rewrite
 
 
-def build(tags, directory):
+def build(tags, directory, mtp=7):
     # Compile exactly once through Gluon, then reuse the LLVM input and options.
     from triton.backends.amd.compiler import HIPBackend
     import kda_decode_mtp_gluon as launcher
@@ -39,7 +39,7 @@ def build(tags, directory):
     HIPBackend.make_amdgcn = staticmethod(capture)
     launcher._kda_mtp_gluon_kernel = Record()
     try:
-        fn(**T.make_bench_inputs(256, 7))
+        fn(**T.make_bench_inputs(256, mtp))
         torch.cuda.synchronize()
     finally:
         HIPBackend.make_amdgcn = staticmethod(raw)
@@ -146,7 +146,7 @@ def measure(src, original, handles, rounds, path):
             us = T.trace_us(prof, iterations)
             times[tag].append(us)
             print(r + 1, tag, round(us, 3))
-        path.write_text(json.dumps({"sets": n, "us": times}, indent=2) + "\n")
+        path.write_text(json.dumps({"sets": n, "us": times, "mtp": src["num_spec"]}, indent=2) + "\n")
     for tag, vals in times.items():
         print(tag, "median us", statistics.median(vals))
 
@@ -161,23 +161,24 @@ def main(args):
     torch.manual_seed(0)
     tags = [args.trace] if args.trace else TAGS
     args.output.mkdir(parents=True, exist_ok=True)
-    original, handles, stats = build(tags, args.output)
+    original, handles, stats = build(tags, args.output, args.mtp)
     try:
         if args.trace:
             original.function = handles[args.trace].function
-            sets = [T.make_bench_inputs(256, 7) for _ in range(2)]
+            sets = [T.make_bench_inputs(256, args.mtp) for _ in range(2)]
             for i in range(14):
                 fn(**sets[i % 2])
             torch.cuda.synchronize()
             return
         results = {
+            "batch": 256, "mtp": args.mtp,
             "gpu": prop.name, "torch": torch.__version__, "triton": triton.__version__,
             "isa": stats, "errors": {}, "vs_base": {},
             "arch": prop.gcnArchName, "cu": prop.multi_processor_count, "hip": torch.version.hip,
         }
         for seed in (0, 1, 2):
             torch.manual_seed(seed)
-            src = T.make_bench_inputs(256, 7)
+            src = T.make_bench_inputs(256, args.mtp)
             results["errors"][seed], results["vs_base"][seed] = check(src, original, handles)
         (args.output / "check.json").write_text(json.dumps(results, indent=2) + "\n")
         measure(src, original, handles, args.rounds, args.output / "times.json")
@@ -187,6 +188,7 @@ def main(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--mtp", type=int, choices=(3, 7), default=7)
     parser.add_argument("--trace", choices=TAGS)
     parser.add_argument("--rounds", type=int, default=8)
     parser.add_argument("--output", type=Path, default=Path("run"))
