@@ -114,7 +114,7 @@ def check(src, original, handles):
     return results, vs_base
 
 
-def measure(src, original, handles, rounds, path):
+def measure(src, original, handles, rounds, path, *, mtp=7):
     from torch.profiler import profile, ProfilerActivity
 
     iterations = 101
@@ -146,7 +146,7 @@ def measure(src, original, handles, rounds, path):
             us = T.trace_us(prof, iterations)
             times[tag].append(us)
             print(r + 1, tag, round(us, 3))
-        path.write_text(json.dumps({"sets": n, "us": times, "mtp": src["num_spec"]}, indent=2) + "\n")
+        path.write_text(json.dumps({"sets": n, "us": times, "mtp": mtp}, indent=2) + "\n")
     for tag, vals in times.items():
         print(tag, "median us", statistics.median(vals))
 
@@ -170,6 +170,7 @@ def main(args):
                 fn(**sets[i % 2])
             torch.cuda.synchronize()
             return
+        # The logical MTP length can differ from the cache capacity (0 vs 1).
         results = {
             "batch": 256, "mtp": args.mtp,
             "gpu": prop.name, "torch": torch.__version__, "triton": triton.__version__,
@@ -179,16 +180,20 @@ def main(args):
         for seed in (0, 1, 2):
             torch.manual_seed(seed)
             src = T.make_bench_inputs(256, args.mtp)
+            if not (src["num_spec"] == max(1, args.mtp)
+                    and (src["cu_seqlens"].diff() == args.mtp + 1).all().item()
+                    and (src["num_accepted_tokens"] == args.mtp).all().item()):
+                raise ValueError("Unexpected decode window")
             results["errors"][seed], results["vs_base"][seed] = check(src, original, handles)
         (args.output / "check.json").write_text(json.dumps(results, indent=2) + "\n")
-        measure(src, original, handles, args.rounds, args.output / "times.json")
+        measure(src, original, handles, args.rounds, args.output / "times.json", mtp=args.mtp)
     finally:
         original.function = handles["base"].function
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mtp", type=int, choices=(3, 7), default=7)
+    parser.add_argument("--mtp", type=int, choices=(0, 3, 7), default=7)
     parser.add_argument("--trace", choices=TAGS)
     parser.add_argument("--rounds", type=int, default=8)
     parser.add_argument("--output", type=Path, default=Path("run"))

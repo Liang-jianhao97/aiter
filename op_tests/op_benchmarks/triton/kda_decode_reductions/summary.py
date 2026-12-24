@@ -34,8 +34,11 @@ def read(path):
 def validate(directory):
     info = json.loads((directory / "check.json").read_text())
     spec = info.get("mtp", 7)  # Original MTP=7 reports predate the shape field.
-    if spec not in (3, 7) or info.get("batch", 256) != 256:
-        raise ValueError("Expected B=256, MTP=3 or 7")
+    if spec not in (0, 3, 7) or info.get("batch", 256) != 256:
+        raise ValueError("Expected B=256, MTP=0, 3 or 7")
+    timing = directory / "times.json"
+    if timing.exists() and json.loads(timing.read_text()).get("mtp", 7) != spec:
+        raise ValueError("Timing and reference MTP lengths differ")
     if set(info["errors"]) != {"0", "1", "2"}:
         raise ValueError("Missing reference checks")
     if len(set(s["sha256"] for s in info["isa"].values())) != len(TAGS):
@@ -96,7 +99,8 @@ def main():
         print(f"{tag:4} {t:9.3f} {min(v):9.3f} {max(v):9.3f} {1-t/mid['base']:9.2%}"
               f" {1-t/mid['U']:8.2%} {float(att[tag]['VALU']):12.1f}"
               f" {effective_gbs(t, spec):9.2f} {mid['base']/t-1:9.2%}")
-    for a, b in [("base", "B"), ("base", "X"), ("U", "UB"), ("U", "UX"),
+    for a, b in [("base", "U"), ("base", "B"), ("base", "X"), ("base", "BX"),
+                 ("U", "UB"), ("U", "UX"), ("BX", "UBX"),
                  ("UB", "UBX"), ("UX", "UBX"), ("U", "UBX"), ("base", "UBX")]:
         wins = sum(x > y for x, y in zip(us[a], us[b]))
         print(f"{a:4} -> {b:4} {mid[a]-mid[b]:7.3f} us saved, {1-mid[b]/mid[a]:.2%}, "

@@ -1,6 +1,6 @@
 # KDA Decode · LLIR 归约优化
 
-在 gbt350 上，B=256，三项改动合用（UBX）时，**MTP=3 耗时降低 3.20%，MTP=7 降低 4.57%**。两组各测 16 轮，UBX 每轮都快于同组原版。
+在 gbt350 上，B=256，三项 LLIR 改动合用（UBX）时，**MTP=0 耗时降低 0.54%，MTP=3 降低 3.20%，MTP=7 降低 4.57%**。MTP=0 单独做拆包有小幅收益，单独改行广播或 8-lane 归约没有稳定提速。
 
 ## 1. 测试环境
 
@@ -9,12 +9,37 @@
 | 设备 | 单卡 AMD gfx950，256 CU，wave64，未锁频 |
 | 软件 | ROCm 7.2.4，PyTorch 2.10.0，ROCm Triton 3.9.0（`24d5394c`），Python 3.12 |
 | 形状 | B=256，H=HV=64，K=64，V=128。输入 BF16，State FP32，启用输出归一化 |
-| 输入 | MTP=N 时，接受上轮全部 N 个草稿，本轮处理 1 个 bonus 和 N 个新草稿。N 取 3 或 7 |
-| 计时 | 每个长度独立编译，由同一份 LLVM IR（LLIR）生成 8 个版本。两次独立运行各交错测 8 轮，取 16 轮中位数 |
+| 输入 | MTP=N 时，接受上轮全部 N 个草稿，本轮处理 1 个 bonus 和 N 个新草稿。N 取 0、3 或 7 |
+| 计时 | 每个长度独立编译，由同一份 LLVM IR（LLIR）生成 8 个版本。两次独立运行，MTP=0 每次 16 轮，MTP=3、7 每次 8 轮，合并后取中位数 |
 
 ## 2. 耗时和有效带宽
 
 **U** 拆开打包加法，**B** 合并行广播，**X** 调整 8 个 lane 的求和顺序。表中降幅均相对同一 MTP 下的原版。只计 GPU kernel 时间。
+
+### MTP=0 · 每个请求只处理一个 token
+
+`base → UBX` 从 224.709 降到 **223.488 µs**，省 **1.221 µs**。两次独立测试分别省 1.741 和 0.632 µs。下表最后三列是 ATT 记录的每个 wave 平均执行条数。
+
+| 版本 | 耗时 µs | 有效 GB/s | 耗时降低 | 快于原版 | DPP mov | DPP add | VALU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| base | 224.709 | 5385.15 | — | — | 67 | 11 | 656 |
+| U | 223.914 | 5404.25 | 0.35% | 24/32 | 20 | 58 | 621 |
+| B | 224.851 | 5381.75 | −0.06% | 16/32 | 67 | 11 | 654 |
+| X | 224.746 | 5384.25 | −0.02% | 18/32 | 51 | 11 | 640 |
+| BX | 224.569 | 5388.49 | 0.06% | 23/32 | 51 | 11 | 638 |
+| UB | 223.930 | 5403.87 | 0.35% | 23/32 | 18 | 60 | 617 |
+| UX | 223.583 | 5412.27 | 0.50% | 25/32 | 4 | 58 | 605 |
+| **UBX** | **223.488** | **5414.56** | **0.54%** | **27/32** | **2** | **60** | **601** |
+
+- **单做 U 省 0.79 µs**。拆包后，47 次跨 lane 取数合进了加法，打包加法从 132 条减到 103 条，合计少 35 条 VALU。
+- **单做 B 只省 2 条寄存器复制**。实际执行的两次行广播来自 Q 和 K 的平方和，仍要先搬数。拆包后两次广播都能合进加法，但 `U → UB` 只在 15/32 轮更快，中位数慢了 0.016 µs。
+- **单做 X 少了 16 次四元反转**。State 更新和读出各做 8 次归约，其中 8 次镜像仍需要先搬数。拆包后 16 次镜像都能合进加法，`U → UX` 省 0.332 µs（0.15%），18/32 轮更快。
+
+B 和 X 单独测试时，第一组都快于原版，第二组都慢于原版。两项一起叠加到 U 上，`U → UBX` 再省 0.426 µs（0.19%），22/32 轮更快。各项收益按未取整的中位数计算。
+
+[首轮计时](results/mtp0/first_run.csv) · [复测计时](results/mtp0/timing.csv) · [ATT 汇总](results/mtp0/att.csv) · [逐条指令统计](results/mtp0/opcodes.csv)
+
+### MTP=3 和 MTP=7
 
 | 版本 | MTP=3 µs | GB/s | 耗时降低 | MTP=7 µs | GB/s | 耗时降低 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -36,17 +61,20 @@
 
 | MTP | DPP 搬运 | 带 DPP 的加法 | 打包加法 | VALU 合计 | 少执行的 VALU |
 |---|---:|---:|---:|---:|---:|
+| 0 | 67 → 2 | 11 → 60 | 132 → 103 | 656 → 601 | 55 |
 | 3 | 280 → 9 | 74 → 281 | 544 → 424 | 2468.5 → 2247.5 | 221 |
 | 7 | 573 → 16 | 225 → 654 | 1092 → 852 | 5123.5 → 4641.5 | 482 |
 
-MTP 从 7 缩到 3，草稿间要做的点积从 `1 + … + 7 = 28` 次降到 `1 + 2 + 3 = 6` 次。每个 wave 能合并的行广播从 45 次减少到 15 次，8-lane 归约从 128 次减少到 64 次。与此同时，两组都要读写同样大小的 State。
+MTP 从 7 降到 3、再到 0，草稿间的点积从 28 次降到 6 次、0 次。每个 wave 执行的行广播从 45 次降到 15 次、2 次，8-lane 归约从 128 次降到 64 次、16 次。三组都要读写同样大小的 State。MTP=0 时，UBX 让 VALU 减少了 8.38%，整个内核的耗时只降低 0.54%。
 
 [查看 MTP=3 的计时和 ATT](results/mtp3) · [查看 MTP=7 的首轮](results/first_run.csv) · [复测](results/timing.csv) · [MTP=7 的 ATT](results/att.csv)
 
 <details>
 <summary>计时方法、带宽公式与正确性</summary>
 
-轮换输入集，MTP=3 用 50 套，MTP=7 用 42 套。切换版本时还原可写池和输出，预热 2 次。每轮用 PyTorch profiler 记录 101 次，去掉第一次，按 1.5×IQR 过滤异常值后取均值。ATT 单独用 rocprofv3 采第 10 次派发（CU 1，SE mask `0x1`），与计时版本逐一核对 HSACO 的 SHA-256。
+[MTP=0 的输入](inputs.py#L19) 每行 `fresh=1`、`accepted=0`。[接口](kda_decode_mtp_gluon.py#L12) 用 `num_spec=1` 预留一个槽位。运行时跳过旧草稿回放和新草稿计算，带宽也按 0 个草稿计算。
+
+轮换输入集，MTP=0 用 58 套，MTP=3 用 50 套，MTP=7 用 42 套。切换版本时还原可写池和输出，预热 2 次。每轮用 PyTorch profiler 记录 101 次，去掉第一次，按 1.5×IQR 过滤异常值后取均值。ATT 单独用 rocprofv3 采第 10 次派发（CU 1，SE mask `0x1`），与计时版本逐一核对 HSACO 的 SHA-256。
 
 有效带宽按[逻辑字节数](summary.py)计算，不能直接当作 HBM 实测流量。固定项包括 State 读写、卷积权重和历史读写。MTP=N 时，每次调用的字节数为
 
@@ -55,9 +83,9 @@ bytes = 256 × (4,194,304 + 262,144 + 196,608 + (N + 1) × 73,856 + 2 × N × 65
 GB/s  = bytes / (耗时 µs × 1,000)
 ```
 
-MTP=3 每次 1,367,670,784 B，UBX 有效带宽提升 3.30%。MTP=7 每次 1,577,779,200 B，提升 4.79%。
+MTP=0 每次 1,210,089,472 B，UBX 有效带宽提升 0.55%。MTP=3 每次 1,367,670,784 B，提升 3.30%。MTP=7 每次 1,577,779,200 B，提升 4.79%。
 
-每个长度的 8 版均用种子 0、1、2 与 [PyTorch 参考实现](kda_decode_recurrent_torch.py) 对照，输出、State、卷积历史和草稿缓存的最大绝对误差均小于 0.02。两组最大输出误差均为 0.015625。只验证了满长普通 decode 的单次调用。[MTP=3 误差](results/mtp3/check.json) · [MTP=7 误差](results/check.json)
+每个长度的 8 版均用种子 0、1、2 与 [PyTorch 参考实现](kda_decode_recurrent_torch.py) 对照，输出、State、卷积历史和草稿缓存的最大绝对误差均小于 0.02。MTP=0 最大输出误差为 0.0078125，State 为 4.77×10⁻⁷。MTP=3、7 最大输出误差均为 0.015625。只验证上述输入的单次调用。[MTP=0 误差](results/mtp0/check.json) · [MTP=3 误差](results/mtp3/check.json) · [MTP=7 误差](results/check.json)
 
 </details>
 
@@ -206,22 +234,25 @@ v_pk_add_f32 v[90:91], v[90:91], v[94:95]
 <details>
 <summary>复算表格、重新编译和采集 ATT</summary>
 
-在本目录复算两组结果只需 Python 标准库。
+在本目录复算三组结果只需 Python 标准库。
 
 ```bash
+python3 summary.py results/mtp0 --extra results/mtp0/first_run.csv
 python3 summary.py results/mtp3 --extra results/mtp3/first_run.csv
 python3 summary.py results --extra results/first_run.csv
 ```
 
-在第 1 节的环境运行下列命令。`N` 取 3 或 7，重复采集需换用空目录。
+在第 1 节的环境运行下列命令。`N` 取 0、3 或 7，重复采集需换用空目录。
 
 ```bash
 export HIP_VISIBLE_DEVICES=0
 export ATT_LIBRARY_PATH=/path/to/trace-decoder/lib
-N=3
+N=0
+rounds=8
+if [ "$N" -eq 0 ]; then rounds=16; fi
 D="run/mtp$N"
 for pass in first second; do
-    python3 bench.py --mtp "$N" --rounds 8 --output "$D/$pass"
+    python3 bench.py --mtp "$N" --rounds "$rounds" --output "$D/$pass"
 done
 MTP="$N" ATT_DIR="$D/traces" bash capture.sh
 for pass in first second; do
@@ -232,6 +263,6 @@ python3 sites.py "$D/first/base.llir"
 diff -u "$D/first/base.llir" "$D/first/UBX.llir"
 ```
 
-[改写脚本](rewrite.py) 按原始 LLIR 的指令指纹核对改写位置。U、B、X 的静态改写数在 MTP=3 下为 131、15、72，在 MTP=7 下为 205、45、104。循环重复执行或跳过部分路径，静态位置数可能与 ATT 动态次数不同。
+[改写脚本](rewrite.py) 按原始 LLIR 的指令指纹核对改写位置。U、B、X 的静态改写数在 MTP=0 下为 93、5、56，在 MTP=3 下为 131、15、72，在 MTP=7 下为 205、45、104。以 MTP=0 的 X 为例，56 处里有 32 处在回放循环、8 处在草稿读出分支，实际只执行了其余 16 处。
 
 </details>

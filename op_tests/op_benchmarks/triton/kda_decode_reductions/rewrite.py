@@ -72,6 +72,8 @@ REVIEWED = {
     "d1590b1e2f9e2e2b808eefbc946bdd9cb36525efa9008b43779b6aad98a1a415": dict(U=205, B=45, X=104),  # ROCm Triton 3.9, 24d5394c
     # MTP=3, ROCm Triton 3.9, 24d5394c
     "f3c4378e7e970c9d8ab38afc4e21b4ad39803494d1303b0f4ca2b595449eb5d8": dict(U=131, B=15, X=72),
+    # MTP=0 (one fresh token, num_spec=1), ROCm Triton 3.9, 24d5394c
+    "ef1d27f8fb53f42dfb71a6deb598324681e2a0f4493585498e8ddd6719caa3e8": dict(U=93, B=5, X=56),
 }
 
 
