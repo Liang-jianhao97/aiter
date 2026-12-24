@@ -4,6 +4,8 @@
 
 其中 DPP 拆包省了 19.678 µs。再改行广播和 8 个 lane 的求和顺序，又省了 6.595 µs。第 4 节还测了直接改 Gluon 源码的版本，相比它自己的基线，耗时降低了 3.21%。
 
+后续两轮继续改 Gluon 源码。[第 5 节](#5-从-both-到-mix7) 先解决 28 个 SGPR spill，再交错归约和预取。[第 6 节](#6-三个草稿共用一次-_fold_land-同步) 实测三个草稿共用一次换布局同步，满长耗时比同组 `mix7` 降低 0.27%，变长输入需要给不满三稿的组保留回退路径。
+
 ## 1. 测试环境
 
 | 项目 | 本次配置 |
@@ -485,3 +487,268 @@ python3 summary.py run/repeat/report --extra run/report/timing.csv
 若编译器生成的 LLIR 指纹发生变化，先重新核对 lane 63 的使用链、8-lane 归约和打包加法的来源。原来的匹配数不能单独证明改写仍然正确。
 
 </details>
+
+## 5. 从 both 到 mix7
+
+先把回放循环从一次展开 3 步改到 2 步，28 个 SGPR spill 就消失了。接着让 GPU 提前读取 7 个草稿的输入，把互相独立的求和穿插起来做。两项合用的 `mix7` 在这轮比 `both` 省 **8.278 µs（1.48%）**，32 轮都更快。与手改 LLIR 的 `UBX` 比，差距缩小到 **1.756 µs（0.32%）**，赢了 21 轮。
+
+两轮新实验都在 gbt350 上跑，软硬件、形状和带宽公式见第 1、2 节。主表都用满长输入，每个请求接受上轮 7 个草稿，本轮处理 1 个 bonus 和 7 个新草稿。两次独立进程各测 16 轮，第二次调整候选顺序。每版轮换 42 套输入，每轮恢复可写池，预热 2 次，记录 101 次。去掉第一次和 IQR 异常值后取均值，下表取 32 个均值的中位数。各节的基线都在同组重测，不能把不同表中的最短耗时相减。
+
+| 版本 | 从哪个版本改起 | µs | 有效 GB/s | SGPR / VGPR | SGPR spill | 快于 both |
+|---|---|---:|---:|---:|---:|---:|
+| base | 原始 `gl.sum` | 578.875 | 2725.59 | 100 / 222 | 0 | 0/32 |
+| UBX | 第 3 节的手改 LLIR | 553.350 | 2851.32 | 100 / 226 | 0 | 32/32 |
+| both | 第 4 节的 Gluon 组合版 | 559.872 | 2818.11 | 106 / 227 | 28 | — |
+| a2 | both，回放展开 2 步 | 556.604 | 2834.65 | 103 / 214 | 0 | 28/32 |
+| p7b | a2，预取 7 个草稿 | 554.554 | 2845.13 | 103 / 216 | 0 | 30/32 |
+| qkfold3 | a2，交错 Q/K 和草稿归约 | 556.860 | 2833.35 | 103 / 214 | 0 | 28/32 |
+| qk7 | p7b，交错 Q/K 归约 | 553.584 | 2850.12 | 103 / 216 | 0 | 31/32 |
+| **mix7** | **qk7，再交错草稿归约** | **551.594** | **2860.40** | **103 / 216** | **0** | **32/32** |
+
+[逐轮计时、资源、误差和 ATT](results/schedule.json) · [生成各版源码](schedule/make_mix7.py) · [编译与对照测试](schedule/replay.py)
+
+### 5.1 溢出的 28 个标量放在哪儿
+
+`both` 在回放前用 `v_writelane_b32` 把 28 个标量塞进 `v226` 的 lane 0 到 27，过了这段再用 `v_readlane_b32` 取回来。`ScratchSize=0`，这些值没有写到显存。改 `UNROLL` 后，同一时间需要保留的中间值少了。静态汇编中 `v_writelane_b32` 从 28 条变为 0 条，`v_readlane_b32` 从 73 条变为 45 条，剩下的还要读归约结果。
+
+```diff
+- UNROLL=3
++ UNROLL=2
+```
+
+能不能让寄存器分配器自己解决？在同一份 `both` 上，`sgpr-regalloc=greedy` 生成相同的二进制，`basic` 反而溢出 55 个。再试改变分配前的调度，`iterative-minreg` 确实清掉了 spill，代价很大。
+
+| 独立对照，8 轮 | SGPR spill | µs | ATT vmcnt 等待，cycles/wave |
+|---|---:|---:|---:|
+| both 默认 | 28 | 556.012 | 6255 |
+| `amdgpu-use-amdgpu-trackers=1` | 18 | 554.900 | 未采 |
+| `amdgpu-sched-strategy=iterative-minreg` | 0 | 722.650 | 36173 |
+
+看 `iterative-minreg` 的这一处。发起读取后，中间只插了一条搬运就等 `vmcnt(0)`，后面的移位要用刚读回的 `v1`。
+
+```asm
+buffer_load_ushort v1, v153, s[16:19], 0 offen
+v_mov_b32_e32 v87, v95
+s_waitcnt vmcnt(0)
+v_lshlrev_b32_e32 v135, 16, v1
+```
+
+因此这里保留默认分配器。另一次展开测试中，展开 1 步和 2 步都没有 spill，分别耗时 573.761、554.827 µs。展开 4 步和 7 步时又出现 56、67 个 spill。
+
+### 5.2 为什么保留 32 KiB 的 State 暂存区
+
+一个 CTA 更新 `State[128,64]`。计算时两个 wave 分担工作，偶数行和奇数行分别放在两块 `[64,64]` 的 FP32 数组里。写回时先放进 LDS，再按适合连续写显存的布局读出。`LDSByteSize: 0` 只覆盖静态分配，启动时的 `compiled.metadata.shared` 是 **34,304 B/CTA**。
+
+| 起始字节 | 字节数 | 放什么 |
+|---:|---:|---|
+| 0、16384 | 32768 | 两块 State，`2 × 64 × 64 × 4` |
+| 32768 | 1024 | `feat_stage`，先给新 token 换布局，后给草稿的 q 和 e 换布局 |
+| 33792 | 512 | 128 个 FP32 元素的布局转换临时区 |
+
+用 `a2` 对照，直接写回（`RESHAPE=0, LDSX=0, LSV=LSK=1`）把动态 LDS 降到 1,536 B，编译器报告的 Occupancy 仍为 2。两次各 8 轮，同组 `a2` 分别为 554.639、556.169 µs，直接写回为 560.151、559.948 µs。交给编译器隐式转换也要 562.296、561.845 µs。因此下一步只改 `feat_stage`。
+
+### 5.3 把等待 DPP 结果的空档用起来
+
+以 D2、D3、D4 为例。D2 的第 2 步依赖它自己的第 1 步，D3、D4 的第 1 步却可以先算。`mix7` 按列执行下图，每列结束后再继续各自的更新。三条链分别做 2、3、4 次点积，最后两列只剩两条、一条链。Q 和 K 的平方和也可以两条一起做。
+
+```text
+                  第 1 次       第 2 次       第 3 次       第 4 次
+D2                 K2·q2   ──→   K1·q2′
+D3                 K3·q3   ──→   K2·q3′  ──→   K1·q3″
+D4                 K4·q4   ──→   K3·q4′  ──→   K2·q4″  ──→   K1·q4‴
+并行归约的条数         3             3             2             1
+```
+
+下面取自两版汇编，省略相同的 mask 和 bound 参数。看 `v89`，从 `row_shr:8` 到 `row_shr:4` 之间，另外两条链先算出 `v93` 和 `v99`。单条链内部的加法顺序不变。
+
+```diff
+- v_add_f32_dpp v94, v92, v92 row_shr:8
+- s_nop 1
+- v_add_f32_dpp v94, v94, v94 row_shr:4
++ v_add_f32_dpp v89, v20, v20 row_shr:8
++ v_add_f32_dpp v93, v21, v21 row_shr:8
++ v_add_f32_dpp v99, v1,  v1  row_shr:8
++ v_add_f32_dpp v89, v89, v89 row_shr:4
++ v_add_f32_dpp v93, v93, v93 row_shr:4
++ v_add_f32_dpp v99, v99, v99 row_shr:4
+```
+
+只交错归约的 `qkfold3` 与 `a2` 几乎持平。`mix7` 还把 7 个草稿的 Q、K、V、gate、β 提前读取，让这些访存和后面的计算有机会重叠。短窗口的预取地址限制到最后一个有效 token，写出仍按有效长度判断。
+
+| 满长 ATT，128 个完整 wave/版 | `s_nop` 条/wave | NOP 等待 | vmcnt 等待 | lgkmcnt 等待 | barrier 等待 |
+|---|---:|---:|---:|---:|---:|
+| UBX | 249 | 1627 | 7988 | 1754 | 2575 |
+| both | 411 | 2973 | 8037 | 1773 | 2527 |
+| a2 | 412 | 2989 | 9045 | 1801 | 1482 |
+| mix7 | 170 | 1045 | 7157 | 1752 | 3687 |
+
+等待列单位为 cycles/wave。本组用不同地址轮换采集，和 5.1 的 RA 对照分开看。`mix7` 的 NOP 等待比 `both` 少了约 1,928 cycles/wave，但当次最慢的单个同步点落在 `_fold_land`，约 1,683 cycles/wave。下一轮要查清这段等待究竟集中在哪个草稿。
+
+## 6. 三个草稿共用一次 _fold_land 同步
+
+`mix7` 算完 D2、D3、D4 的点积时，三份结果已经齐了，却还要排队进出同一块 LDS。第一个尝试是给每份结果划一个位置，让两个 wave 把三份都写完，只等一次，再一起读。**只改这里的 `group3` 没有提速。** 后面做 RMSNorm 时还有一块临时区，它仍然只容得下一份归约。把那一步也按三稿分开存，整条满长路径才从每个 wave 18 次同步降到 10 次。
+
+### 6.1 一个 CTA 如何处理 D2、D3、D4
+
+在一个 head 里，每个草稿都有 `q[64]` 和 `e[128]` 两个 FP32 向量。`q` 是折叠后的查询，`e` 是草稿带来的输出增量。后续要算 `raw[128] = State[128,64] @ q[64] + e[128]`。`_fold_land` 负责把 q、e 从点积用的 lane 分布换成读 State 时需要的分布。两个 wave 先按旧布局写，再按新布局读。中间的 `gl.barrier()` 保证读到的值都已写好。
+
+D1 继续单独处理。D2、D3、D4 共用一组槽位，D5、D6、D7 再用同一组。下图中橙色节点各表示一次 CTA 同步。第一处让三个草稿一起换布局，第二处交换三份 RMSNorm 的平方和。
+
+```mermaid
+flowchart TD
+    A["D2 写 e、q 到槽 0"] --> L
+    B["D3 写 e、q 到槽 1"] --> L
+    C["D4 写 e、q 到槽 2"] --> L
+    L["① 两个 wave 到齐，读出三份 q、e"] --> Y["分别计算 State × q + e，先舍入到 BF16，再转回 FP32"]
+    Y --> W0["wave 0 为 D2、D3、D4 各算前 64 项的平方和"]
+    Y --> W1["wave 1 为 D2、D3、D4 各算后 64 项的平方和"]
+    W0 --> N["② 六个小计写完，两个 wave 都能读取"]
+    W1 --> N
+    N --> O["每稿只加自己的两个小计，再做归一化、门控和写出"]
+    classDef wait fill:#ffedd5,stroke:#ea580c,color:#7c2d12
+    classDef draft fill:#dbeafe,stroke:#3b82f6,color:#1e3a8a
+    classDef wave fill:#d1fae5,stroke:#059669,color:#064e3b
+    class L,N wait
+    class A,B,C draft
+    class W0,W1 wave
+```
+
+`feat_stage` 的起点仍是 LDS 的第 32,768 字节。下表是**相对起点的 FP32 元素下标**，每个元素 4 字节。`PLM=128`，每份 q 只占 64 项，后面留空对齐。
+
+| 草稿 | e，128 项 | q，64 项 | 两个 wave 的平方和 |
+|---|---:|---:|---:|
+| D2 或 D5 | 0–127 | 128–191 | 768、769 |
+| D3 或 D6 | 256–383 | 384–447 | 770、771 |
+| D4 或 D7 | 512–639 | 640–703 | 772、773 |
+
+举例，假设 D2 的前 64 项都是 1，后 64 项都是 2，槽 768 收到 64，槽 769 收到 256。两边都用 `(64 + 256) / 128 = 2.5` 算 D2 的均方值。D3、D4 的小计在另外四个位置，互不相加。三稿共用了等待的机会，每个草稿仍独立归一化。
+
+### 6.2 只改 _fold_land 为什么没省下同步
+
+以下将 D2 到 D4 的原始调用按实参展开，变量 `e1`、`q1` 对应 D2。原来每次 `_fold_land` 都写槽 0，内部有一条 `gl.barrier()`。改后每份写自己的槽，整组只调用一次 `gl.barrier()`。省略输出、分支和后两稿的读取。
+
+```diff
+- q_s, e_s = _fold_land(feat_stage, q1, e1, ...)
+- q_s, e_s = _fold_land(feat_stage, q2, e2, ...)
+- q_s, e_s = _fold_land(feat_stage, q3, e3, ...)
++ feat_stage.slice(0 * PLM, V, 0).store(e1)
++ feat_stage.slice(1 * PLM, K, 0).store(q1)
++ feat_stage.slice(2 * PLM, V, 0).store(e2)
++ feat_stage.slice(3 * PLM, K, 0).store(q2)
++ feat_stage.slice(4 * PLM, V, 0).store(e3)
++ feat_stage.slice(5 * PLM, K, 0).store(q3)
++ gl.barrier()
++ land_q1 = feat_stage.slice(1 * PLM, K, 0).load(KSU)
++ land_e1 = feat_stage.slice(0 * PLM, V, 0).load(VS)
+```
+
+再看 `group3` 的汇编。D2 取走 RMSNorm 小计后，D3 又要往同一临时区写。编译器在读完与下一次写之间加了同步，避免一个 wave 先覆盖另一个 wave 还没取走的值。每组三稿有两处这样的间隔，两组共多 4 条。ATT 将这些位置映射到 `standard.py:358` 的归约。下方只保留相关的 DS、等待和同步指令。
+
+`wave3` 把每个 `y[128]` 看成 `[2,64]`。各 wave 先算自己的 64 项，在 LDS 中为每稿保留两个数。现在可以一次读回三对，连同上一步换布局的同步，三个草稿共需两次同步。下面对照的是同一组的 RMSNorm 交换，左边只列 `group3` 的前两稿，右边已经包含三稿。
+
+```diff
+- ds_write_b32 v117, v111
+- s_waitcnt lgkmcnt(0)
+- s_barrier
+- ds_read_b32 v111, v156
+- s_waitcnt lgkmcnt(0)
+- s_barrier                  // D2 读完，接下来才允许 D3 复用
+- ds_write_b32 v93, v92
+- s_waitcnt lgkmcnt(0)
+- s_barrier
+- ds_read_b32 v92, v156
++ ds_write2_b32 v89, v119, v86 offset1:2
++ ds_write_b32 v88, v87 offset:35856
++ s_waitcnt lgkmcnt(0)
++ s_barrier
++ ds_read_b128 v[86:89], v126 offset:35840
++ ds_read_b64 v[112:113], v126 offset:35856
+```
+
+`35840 = 32768 + 768 × 4`，第一条读回 4 个 FP32 小计，第二条再读 2 个。`feat_stage` 从 256 个元素扩为 1024 个，整块动态 LDS 增加 3,072 B。State 的 32 KiB 保持不变。
+
+| 满长，动态条数/wave | 草稿前 | q、e 换布局 | 草稿 RMSNorm，含复用前同步 | 合计 |
+|---|---:|---:|---:|---:|
+| mix7 | 4 | 7 | 7 | 18 |
+| group3 | 4 | 1 + 2 | 7 + 4 | 18 |
+| wave3、wavegate、guard3 | 4 | 1 + 2 | 1 + 2 | 10 |
+
+### 6.3 比 mix7 快多少
+
+固定 B=256、MTP=7，满长主表每版 32 轮。`wavegate` 在 `wave3` 基础上把组内后两个输出 gate 的读取再往前挪，放到这组点积之前。
+
+| 版本 | µs | 有效 GB/s | 比 mix7 耗时降低 | 快于 mix7 | 动态 LDS，B/CTA | VGPR |
+|---|---:|---:|---:|---:|---:|---:|
+| mix7 | 551.012 | 2863.42 | — | — | 34304 | 216 |
+| group3 | 551.231 | 2862.28 | −0.040% | 14/32 | 37376 | 216 |
+| **wave3** | **549.536** | **2871.11** | **+0.268%** | **20/32** | 37376 | 220 |
+| wavegate | 550.113 | 2868.10 | +0.163% | 22/32 | 37376 | 220 |
+
+两次进程中，`mix7 → wave3` 的中位数分别为 550.382 → 549.207、551.372 → 549.644 µs。合起来每次调用省 **1.476 µs**。所有版本都是 103 个 SGPR，SGPR/VGPR spill 和 ScratchSize 均为 0，编译器报告的 Occupancy 都是 2。设备未锁频，这个量级的差距要结合重复次数看。
+
+#### ATT 里省下的时间在哪
+
+每版采两遍，选择第 10 次匹配派发，目标 CU 1，SE mask `0x1`。每遍解出 128 个完整 wave，`group3` 和 `guard3` 的第二遍各 130 个。先在每遍内除以 wave 数，再平均两遍。这里的 `s_barrier` 只计发射事件（type 11），等待事件（type 9）只计周期。每个 wave 的等待总和与时间线核对，采集和计时的 HSACO 逐版比对 SHA-256。
+
+| 版本 | `s_barrier` 条/wave | `s_waitcnt` 条/wave | D2–D7 同步等待 | 全部同步等待 | vmcnt 等待 | lgkmcnt 等待 | NOP 等待 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| mix7 | 18 | 144 | 378 | 2903 | 4616 | 1718 | 1047 |
+| group3 | 18 | 118 | 240 | 1510 | 4997 | 1325 | 1079 |
+| wave3 | 10 | 127 | 280 | 3667 | 4554 | 1142 | 1068 |
+| wavegate | 10 | 122 | 110 | 1858 | 4802 | 1129 | 1054 |
+| guard3 | 10 | 123 | 204 | 2501 | 4057 | 1130 | 1047 |
+
+等待列单位为 cycles/wave，D2–D7 已包含在全部同步等待里。把 [两遍 ATT 的各个同步点](results/land.json) 按执行顺序拆开看，有三个现象。
+
+1. **着手合并的那一段本来就比较短。** 满长 `mix7` 的前 4 次发生在草稿输出之前，第 5、6 次属于 D1。从第 7 次开始才是 D2–D7。这一段由 12 次减到 4 次，`wave3` 等待只少约 98 cycles/wave。
+2. **第 5 节最慢的那个位置是 D1。** 对应 `mix7.py:319`、ATT 指令 ID 3356。两遍分别等了 351、1921 cycles/wave，`wave3` 同一位置是 1807、1988。D1 仍单走原路径，单这一处平均就多等约 762 cycles/wave，足以抵消后六稿省下的等待。
+3. **访存等待也变了。** `wave3` 的 `lgkmcnt` 等待少约 576 cycles/wave，每个 wave 的 DS 读指令从 60 条变为 58 条、写从 41 条变为 35 条。`lgkmcnt` 还会等标量访存，不能把这个差值全算给 LDS。`wavegate` 的同步等待更低，实测耗时却高于 `wave3`。其他 wave 能覆盖部分等待，表里的周期不能直接相加换算成整次调用节省的 µs。
+
+### 6.4 只有一两个草稿时怎么办
+
+`fresh` 包括 bonus。比如 `fresh=4`，请求只有 bonus、D1、D2、D3，第一组三稿缺 D4。`wave3` 虽然不会写出 D4，仍为它做了换布局、矩阵向量乘和平方和。第一次变长测试中，`mix7` 为 382.075 µs，`wave3` 为 386.475 µs，8 轮都更慢。
+
+`guard3` 给这两组各加一次整组判断。D2–D4 要求 `fresh ≥ 5`，D5–D7 要求 `fresh ≥ 8`。组内不满三稿时，沿用 `mix7` 的逐稿换布局和输出。判断在这组点积完成后执行，省掉的是无效草稿的后半段计算。判断值对同一个 CTA 中的线程一致，两个 wave 走同一条分支。汇编里两条路径合起来仍有 18 处 `s_barrier`，满长 ATT 只执行 10 次。
+
+下表重新同场测了两遍，每遍 8 轮，第二遍反转候选顺序。`mixed` 只改变上轮接受数，`variable` 还改变本轮窗口长度。两种负载的逻辑流量都变了，所以只列 µs。
+
+| 输入 | mix7 µs | wave3 µs | guard3 µs | guard3 耗时降低 | guard3 快于 mix7 |
+|---|---:|---:|---:|---:|---:|
+| 接受 7，窗口 8 | 550.356 | 549.810 | **549.296** | +0.193% | 13/16 |
+| 接受 0–7，窗口 8 | 486.897 | 481.724 | **481.696** | +1.068% | 15/16 |
+| 接受 0–7，窗口 1–8 | 381.841 | 386.399 | **380.610** | +0.322% | 13/16 |
+
+这组满长 `mix7 → guard3` 的有效带宽是 **2866.83 → 2872.37 GB/s**。`guard3` 用 216 个 VGPR，和 `mix7` 一样，动态 LDS 为 37,376 B。若同一入口需要处理长短不一的请求，优先试 `guard3`。满长收益只有约 0.2%，这里保留为实验版本，默认内核不变。
+
+### 6.5 验证与复现
+
+满长用种子 0、1、2。混合输入用种子 214，变长时将 8 种接受数和 8 种窗口长度交叉，每种组合 4 行。连续调用两次，第二次沿用更新后的 State、卷积历史和草稿池，接受数取上轮实际草稿数。组内版本的输出和所有可写池逐元素与 `mix7` 比较（`torch.equal`）。对照 PyTorch，最大绝对误差为输出 0.015625、State 0.000206、卷积历史 0，各项均小于 0.02。范围限于上述普通 decode，未覆盖短 prefill、多流并发或长期累积误差。
+
+[合并与短组回退](schedule/land.py) · [输入及校验](schedule/trial.py) · [跑分与 ATT 命令](schedule/run.sh) · [ATT 解析](schedule/analyze_land.py) · [逐轮数据和各同步点](results/land.json)
+
+在本目录执行。前两行只需 Python 标准库。GPU 实验沿用第 1 节环境，在空闲卡上跑，每次使用新的输出目录。
+
+```bash
+python3 schedule/report.py
+python3 schedule/analyze_land.py results/land.json
+
+export HIP_VISIBLE_DEVICES=0
+# 第 5 节八版同场，第二次反转 base 以外的候选
+python3 schedule/replay.py --output run/sched1 --rounds 16
+python3 schedule/replay.py --output run/sched2 --rounds 16 --reverse
+# 单独检查 RA、展开和 LDS，每组四版
+for suite in ra unroll lds; do
+    python3 schedule/replay.py --suite "$suite" --output "run/$suite" --rounds 8
+done
+
+# 第 6 节全部计时、检查和两轮 ATT，含 guard3
+export ATT_LIBRARY_PATH=/path/to/trace-decoder/lib
+bash schedule/run.sh run/land
+
+# 查看生成后的完整源码与实际汇编，diff 返回 1 表示有差异
+diff -u run/land/modules/mix7.py run/land/modules/wave3.py
+diff -u run/land/first/mix7.s run/land/first/wave3.s
+diff -u run/land/modules/wave3.py run/land/modules/guard3.py
+```
+
+`schedule/replay.py` 的八版主表沿用相同 ABI、相同 LDS 大小的启动参数。LDS 对照和第 6 节每版各自启动，按各自的 `metadata.shared` 分配，不能直接替换 `mix7` 的函数指针。`schedule/make_mix7.py` 校验生成源码的 SHA-256，内核变更后需重新检查分组、布局和等待间隔。

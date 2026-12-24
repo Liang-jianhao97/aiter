@@ -15,10 +15,9 @@ ROOT = Path(__file__).resolve().parent
 TAGS = ("base", "src8", "src64", "both")
 
 
-def generate(tag, directory):
-    if tag == "base":
-        return M._kda_mtp_gluon_kernel
-    code = (ROOT / "kda_decode_mtp_gluon_kernels.py").read_text()
+def render_source(tag):
+    """Build the source without importing Triton or initializing a GPU."""
+    code = (ROOT / "kda_decode_mtp_gluon_kernels.py").read_text(encoding="utf-8")
     edits = {}
     if tag in ("src64", "both"):
         for x in ("yq * yq", "yk * yk", "knj", "fold_k[t - b] * q"):
@@ -33,8 +32,14 @@ def generate(tag, directory):
         if body.count(before) != (2 if "states[0]" in before else 1):
             raise ValueError(f"unexpected source for {before}")
         body = body.replace(before, after, 1)
+    return "from source_reductions import _sum64, _sum8\n" + head + "def _fresh_half(" + body
+
+
+def generate(tag, directory):
+    if tag == "base":
+        return M._kda_mtp_gluon_kernel
     src = directory / f"{tag}.py"
-    src.write_text("from source_reductions import _sum64, _sum8\n" + head + "def _fresh_half(" + body)
+    src.write_text(render_source(tag), encoding="utf-8")
     spec = importlib.util.spec_from_file_location(f"probe_{tag}", src)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
