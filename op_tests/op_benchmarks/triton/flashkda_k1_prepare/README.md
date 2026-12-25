@@ -133,7 +133,7 @@ SrcFixDot   | load K    1…4   5…8 | | sync   load Q    9…12   13…16 |
 
 本文用 `#序号` 标记各版本反汇编中的指令，从 1 开始计数。ATT（AMD Thread Trace）统计同一 CU 上有效 wave 的平均周期。局部窗口取对应指令开始时间之差，指令 stall 和等待指令的持续时间分开统计。
 
-### 3.1 MFMA 后的四条 packed 乘法
+### 3.1 合理利用MFMA的co-exec window
 
 原版最后两条 BF16 MFMA 记作 A15、A16，四条 `v_pk_mul_f32` 记作 P1–P4。P1 和 P4 给第一组矩阵的元素乘上 −β，最靠近它们的两条 MFMA 却在算第二组矩阵。
 
