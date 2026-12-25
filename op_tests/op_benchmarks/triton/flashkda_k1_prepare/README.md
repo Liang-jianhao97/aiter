@@ -12,11 +12,26 @@
 
 ## 1. K1 做什么，带宽怎样算
 
-K1 把原始输入变成 K2 可直接使用的分块数据。一个线程块（CTA）负责一个头的 32 个 token。沿着这个 CTA 看，计算分三步。
+一个线程块（CTA）处理 **1 个头的 32 个 token**。每个 token 有 128 个特征，所以图中的一块 Q 或 K 有 32 行、128 列。顺着箭头往下看，右侧直接写出 4 份数据，左侧用两次矩阵乘生成第 5 个工作区。
 
-1. 读入 `q`、`k`、`g_raw` 各一块 `[32,128]`，以及 `beta_raw`、`A_log`、`dt_bias`。对 Q、K 逐行归一化，对门控值沿 32 行做前缀和。
-2. [应用门控衰减并转换布局](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k1.py#L98-L140)，写出 `kd`、`qd`、`kr` 各 `[32,128]` 和块末衰减 `gt[128]`。
-3. 做两次 `[32,128] × [128,32] → [32,32]`。第一组用两份经过不同衰减处理的 K 构造严格下三角矩阵 `D`，计算 `(I − D)⁻¹ diag(β)`。第二组用 Q 和 K 生成含对角线的下三角矩阵。两个结果 `inv` 和 `Mqk` 合存为 `[64,32]`。
+![K1 Prepare 单个 CTA 的数据流。Q、K 归一化后结合门控前缀和，生成 qd、kd、kr 和 gt。两路矩阵乘分别生成 inv 与 Mqk，合存后供 K2_C 读取。](./k1-prepare-flow.svg)
+
+图中 `@` 表示矩阵乘，`⊙` 表示对应元素相乘，`exp2(x)` 表示 2 的 x 次方。行号从 0 开始，小方格只示意矩阵结构，实际大小看形状标注。箭头表示计算依赖，省略了精度转换和存储时的行列重排。
+
+**为什么两个小三角形不同？** 每个格子 `[i,j]` 表示第 i 个 token 和第 j 个 token 的关系。以第 5 行为例，左边的 `D` 只保留第 0–4 列，右边的 `Mqk` 还保留第 5 列。其余位置都置零。左边随后对 `I − D` 求逆，再按列乘 β，所以最终写出的 `inv` 有对角线。
+
+<details>
+<summary>展开看门控怎样影响 Q 和 K，以及为什么要取第 16 行</summary>
+
+图中的 `norm(x)` 对每一行计算 `x / √(Σ x² + 10⁻⁶)`，求和覆盖 128 个特征。Q 还要乘 `scale = 1/√128`。
+
+1. [计算门控前缀和](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k1.py#L298-L335)。本例 `lower_bound = −5`。每个元素的门控值可写为 `gate = −5 × log₂(e) × sigmoid(exp(A_log) × (g_raw + dt_bias))`。沿 token 方向累加，得到 `G[i] = gate[0] + … + gate[i]`。每一行都是 128 维向量。
+2. [把衰减拆成两部分](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k1.py#L98-L140)。源码取块中间的 `P = G[16]` 作为共同基准，取 `E = G[31]` 表示块末。以 Q 为例，先算 `qp = qn ⊙ exp2(G − P)`，写出前再乘回 `exp2(P)`，数学上得到 `qd = qn ⊙ exp2(G)`。
+3. **块内点积可以消去 P**。计算 `S[i,j]` 时，Q 侧的指数为 `G[i] − P`，K 侧为 `P − G[j]`。同一特征上相乘，指数相加后正好是 `G[i] − G[j]`。把 128 个特征上的乘积相加，就得到图中矩阵的一个格子。
+
+[查看 K2 如何使用这些工作区](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L103-L133)。
+
+</details>
 
 ### 1.1 只按完整张量计算一次
 
