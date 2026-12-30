@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 232" width="900" height="232" font-family="'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Hiragino Sans GB', sans-serif">
+  <rect width="100%" height="100%" fill="#ffffff"/>
+  <style>
+    .h { font-size: 14px; font-weight: 700; fill: #1a1a1a; }
+    .l { font-size: 12.5px; fill: #1a1a1a; }
+    .s { font-size: 11px; fill: #6b6b6b; }
+    .b { font-size: 12px; fill: #1a1a1a; }
+    .t { font-size: 10.5px; fill: #6b6b6b; }
+    .n { font-size: 12px; font-weight: 700; fill: #1a1a1a; }
+    .r { font-size: 12px; fill: #c8443c; }
+    .o { font-size: 12px; fill: #b4691a; }
+    .hh { font-size: 12px; fill: #2f6fd0; }
+    .ph { font-size: 12px; font-weight: 700; fill: #6b6b6b; }
+    .reg { stroke: #b9b9b9; stroke-width: 1; stroke-dasharray: 3 3; fill: none; }
+    .body { fill: none; stroke: #c8443c; stroke-width: 2; }
+    .me { fill: none; stroke: #1a1a1a; stroke-width: 2; }
+  </style>
+  <defs>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c8443c"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2f6fd0"/></marker>
+  </defs>
+
+  <text class="h" x="8.0" y="20.0">一圈里的顺序（源码），barrier 跟着 kr、inv 变了两处</text>
+  <rect x="8.0" y="35.0" width="11.0" height="11.0" fill="#f7e0c6" stroke="#d9822b"/>
+  <text class="s" x="24.0" y="44.5">取数，显存 → LDS</text>
+  <rect x="134.0" y="35.0" width="11.0" height="11.0" fill="#f7eec6" stroke="#d4a72c"/>
+  <text class="s" x="150.0" y="44.5">读 LDS</text>
+  <rect x="203.6" y="35.0" width="11.0" height="11.0" fill="#cde8d3" stroke="#4c9a5a"/>
+  <text class="s" x="219.6" y="44.5">计算</text>
+  <rect x="259.6" y="35.0" width="11.0" height="11.0" fill="#e6daf0" stroke="#8e6bb8"/>
+  <text class="s" x="275.6" y="44.5">写输出</text>
+  <rect x="326.6" y="35.0" width="11.0" height="11.0" fill="#f6dcda" stroke="#c8443c"/>
+  <text class="s" x="342.6" y="44.5">barrier，数字是第几个</text>
+  <text class="n" x="8.0" y="94.0">原版</text>
+  <rect x="74.0" y="70.0" width="20.0" height="40.0" fill="#f6dcda" stroke="#c8443c"/>
+  <text class="s" x="84.0" y="94.3" text-anchor="middle">1</text>
+  <text class="s" x="84.0" y="126.0" text-anchor="middle">必需</text>
+  <rect x="100.0" y="70.0" width="52.0" height="40.0" fill="#f7e0c6" stroke="#d9822b"/>
+  <text class="s" x="126.0" y="94.3" text-anchor="middle">gt kd</text>
+  <rect x="158.0" y="70.0" width="20.0" height="40.0" fill="#f6dcda" stroke="#c8443c"/>
+  <text class="s" x="168.0" y="94.3" text-anchor="middle">2</text>
+  <text class="s" x="168.0" y="126.0" text-anchor="middle">多余</text>
+  <rect x="184.0" y="70.0" width="30.0" height="40.0" fill="#f7eec6" stroke="#d4a72c"/>
+  <text class="s" x="199.0" y="94.3" text-anchor="middle">读</text>
+  <rect x="220.0" y="70.0" width="64.0" height="40.0" fill="#cde8d3" stroke="#4c9a5a"/>
+  <text class="b" x="252.0" y="94.3" text-anchor="middle">SOLVE</text>
+  <rect x="290.0" y="70.0" width="32.0" height="40.0" fill="#f7e0c6" stroke="#d9822b"/>
+  <text class="s" x="306.0" y="94.3" text-anchor="middle">kr</text>
+  <rect x="328.0" y="70.0" width="20.0" height="40.0" fill="#f6dcda" stroke="#c8443c"/>
+  <text class="s" x="338.0" y="94.3" text-anchor="middle">3</text>
+  <text class="s" x="338.0" y="126.0" text-anchor="middle">多余</text>
+  <rect x="354.0" y="70.0" width="36.0" height="40.0" fill="#f7e0c6" stroke="#d9822b"/>
+  <text class="s" x="372.0" y="94.3" text-anchor="middle">inv</text>
+  <rect x="396.0" y="70.0" width="30.0" height="40.0" fill="#f7eec6" stroke="#d4a72c"/>
+  <text class="s" x="411.0" y="94.3" text-anchor="middle">读</text>
+  <rect x="432.0" y="70.0" width="68.0" height="40.0" fill="#cde8d3" stroke="#4c9a5a"/>
+  <text class="b" x="466.0" y="94.3" text-anchor="middle">OUTPUT</text>
+  <rect x="506.0" y="70.0" width="50.0" height="40.0" fill="#e6daf0" stroke="#8e6bb8"/>
+  <text class="s" x="531.0" y="94.3" text-anchor="middle">写 O</text>
+  <rect x="562.0" y="70.0" width="30.0" height="40.0" fill="#f7eec6" stroke="#d4a72c"/>
+  <text class="s" x="577.0" y="94.3" text-anchor="middle">读</text>
+  <rect x="598.0" y="70.0" width="68.0" height="40.0" fill="#cde8d3" stroke="#4c9a5a"/>
+  <text class="b" x="632.0" y="94.3" text-anchor="middle">UPDATE</text>
+  <rect x="672.0" y="70.0" width="30.0" height="40.0" fill="#f7e0c6" stroke="#d9822b"/>
+  <text class="s" x="687.0" y="94.3" text-anchor="middle">v</text>
+  <rect x="708.0" y="70.0" width="20.0" height="40.0" fill="#f6dcda" stroke="#c8443c"/>
+  <text class="s" x="718.0" y="94.3" text-anchor="middle">4</text>
+  <text class="s" x="718.0" y="126.0" text-anchor="middle">多余</text>
+  <rect x="734.0" y="70.0" width="68.0" height="40.0" fill="#f7e0c6" stroke="#d9822b"/>
+  <text class="s" x="768.0" y="94.3" text-anchor="middle">qd mqk</text>
+  <text class="n" x="8.0" y="176.0">Copy304</text>
+  <rect x="74.0" y="152.0" width="20.0" height="40.0" fill="#f6dcda" stroke="#c8443c"/>
+  <text class="s" x="84.0" y="176.3" text-anchor="middle">1</text>
+  <text class="s" x="84.0" y="208.0" text-anchor="middle">必需</text>
+  <rect x="100.0" y="152.0" width="52.0" height="40.0" fill="#f7e0c6" stroke="#d9822b"/>
+  <text class="s" x="126.0" y="176.3" text-anchor="middle">gt kd</text>
+  <rect x="158.0" y="152.0" width="56.0" height="40.0" fill="#f7e0c6" stroke="#d9822b"/>
+  <text class="s" x="186.0" y="176.3" text-anchor="middle">kr inv</text>
+  <rect x="158.0" y="152.0" width="56.0" height="40.0" class="me"/>
+  <text class="r" x="186.0" y="208.0" text-anchor="middle">提到圈首</text>
+  <rect x="220.0" y="152.0" width="20.0" height="40.0" fill="#f6dcda" stroke="#c8443c"/>
+  <text class="s" x="230.0" y="176.3" text-anchor="middle">2</text>
+  <text class="s" x="230.0" y="208.0" text-anchor="middle">多余</text>
+  <rect x="246.0" y="152.0" width="30.0" height="40.0" fill="#f7eec6" stroke="#d4a72c"/>
+  <text class="s" x="261.0" y="176.3" text-anchor="middle">读</text>
+  <rect x="282.0" y="152.0" width="64.0" height="40.0" fill="#cde8d3" stroke="#4c9a5a"/>
+  <text class="b" x="314.0" y="176.3" text-anchor="middle">SOLVE</text>
+  <rect x="352.0" y="152.0" width="20.0" height="40.0" fill="#ffffff" stroke="#c8443c" stroke-dasharray="3 2"/>
+  <text class="s" x="362.0" y="176.3" text-anchor="middle">3</text>
+  <text class="r" x="362.0" y="208.0" text-anchor="middle">没有了</text>
+  <rect x="378.0" y="152.0" width="30.0" height="40.0" fill="#f7eec6" stroke="#d4a72c"/>
+  <text class="s" x="393.0" y="176.3" text-anchor="middle">读</text>
+  <rect x="414.0" y="152.0" width="68.0" height="40.0" fill="#cde8d3" stroke="#4c9a5a"/>
+  <text class="b" x="448.0" y="176.3" text-anchor="middle">OUTPUT</text>
+  <rect x="488.0" y="152.0" width="50.0" height="40.0" fill="#e6daf0" stroke="#8e6bb8"/>
+  <text class="s" x="513.0" y="176.3" text-anchor="middle">写 O</text>
+  <rect x="544.0" y="152.0" width="30.0" height="40.0" fill="#f7eec6" stroke="#d4a72c"/>
+  <text class="s" x="559.0" y="176.3" text-anchor="middle">读</text>
+  <rect x="580.0" y="152.0" width="68.0" height="40.0" fill="#cde8d3" stroke="#4c9a5a"/>
+  <text class="b" x="614.0" y="176.3" text-anchor="middle">UPDATE</text>
+  <rect x="654.0" y="152.0" width="20.0" height="40.0" fill="#f6dcda" stroke="#c8443c"/>
+  <text class="s" x="664.0" y="176.3" text-anchor="middle">4</text>
+  <text class="r" x="664.0" y="208.0" text-anchor="middle">到了 v 前面</text>
+  <rect x="680.0" y="152.0" width="84.0" height="40.0" fill="#f7e0c6" stroke="#d9822b"/>
+  <text class="s" x="722.0" y="176.3" text-anchor="middle">v qd mqk</text>
+</svg>

@@ -1,22 +1,60 @@
-# FlashKDA K2_C 的带宽与指令调度
+# FlashKDA K2_C 的 Copy304 优化
 
-**复现独立 K2_C（第 2.2 节）**　在本分支的仓库根目录执行，比较 `Base` 和 `Copy304_B` 两行。脚本轮换 8 套输入，配对测量 26 轮。
+K2_C 是 FlashKDA 在 prefill 里跑的最后一个 kernel。Copy304 只改它的主循环，把 kr、inv 两条取数提前到圈首。在 MI350X 上，`B=1, T=8192, H=64` 时：
+
+| | 原版（µs） | Copy304（µs） | 快了 |
+| --- | ---: | ---: | ---: |
+| K2_C 单独跑 | 202.62 | 181.33 | 10.5% |
+| 整个 FlashKDA 前向 | 503.68 | 482.69 | 4.2% |
+
+输出逐位相同。
+
+快的原因在 barrier。AITER 现在用的 Triton，给主循环的每一圈多加了 3 个 `s_barrier`，其中两个很费时间。kr、inv 一提前，这两个当中一个没有了，另一个到了合适的位置。
+
+- [复现环境和命令](#复现环境和命令)
+- [1. K2_C 做什么，带宽怎样算](#1-k2_c-做什么带宽怎样算)
+- [2. Copy304 为什么快](#2-copy304-为什么快)
+- [3. 代码怎么改](#3-代码怎么改)
+
+## 复现环境和命令
+
+| 项目 | 版本 |
+| --- | --- |
+| GPU | AMD Instinct MI350X（`gfx950`，256 CU），单卡，未锁频 |
+| Docker 镜像 | `rocm/pytorch:rocm7.2.4_ubuntu24.04_py3.12_pytorch_release_2.10.0` |
+| PyTorch | `2.10.0+rocm7.2.4.git3d3aa833`，Python 3.12.3 |
+| Triton / Gluon | `3.9.0+amd.rocm7.2.0.git24d5394c`，用 AITER 自带的脚本安装 |
+| AITER | [`939889a`](https://github.com/ROCm/aiter/tree/939889a08180ac4ec351e2ec5709974dd32cce28) |
+
+先起一个容器：
 
 ```bash
-AITER_TRITON_ONLY=1 python op_tests/op_benchmarks/triton/flashkda_k2_c/bench.py
+docker run -it --rm --device /dev/kfd --device /dev/dri --ipc host \
+  rocm/pytorch:rocm7.2.4_ubuntu24.04_py3.12_pytorch_release_2.10.0 bash
 ```
 
-**实测环境**　单卡 AMD Instinct MI350X（`gfx950`，256 CU，未锁频），ROCm 7.2.4，Python 3.12.3，PyTorch `2.10.0+rocm7.2.4.git3d3aa833`，Triton / Gluon `3.9.0+amd.rocm7.2.0.gitf1bf9132`。请确保 Python 导入的是 [ROCm/aiter `939889a`](https://github.com/ROCm/aiter/tree/939889a08180ac4ec351e2ec5709974dd32cce28)。
+在容器里装好 AITER 和 Triton，再从本分支取出这个目录：
 
-**在 gfx950 上，四段 `k2_c_gluon` 的主要收益来自重新安排预取。** 对于 `B=1, T=8192, H=64`，Gluon 源码版 `Copy304+B` 将独立 K2_C 从 **202.62 µs 降至 179.97 µs**，输入输出有效带宽从 **3.77 提高到 4.24 TB/s**。只替换 K2_C，完整 FlashKDA 前向的配对耗时下降 **4.29%**。
+```bash
+git clone https://github.com/ROCm/aiter.git && cd aiter
+git checkout 939889a08180ac4ec351e2ec5709974dd32cce28
+bash .github/scripts/install_triton.sh
 
-| 要做的决定 | 实测结果 | 建议 |
-| --- | --- | --- |
-| Gluon 源码先改哪里 | 合并前两批预取，独立 K2_C 下降 10.39%。再加 B，额外省 1.17 µs | 优先验证四段专用路径，保留其他形状的通用实现 |
-| 要不要让 8 个 wave 错开发射 | 大幅错峰让首条 V 加载的平均等待从 559 降至 8 cycles，单核却慢了 26–28 µs | 保留原来的 wave 发射方式，用整组最后一条发射和单核计时判断收益 |
-| 哪个问题值得继续交给 LLVM | 尾部已有的 LDS 等待合并 `vmcnt(2)` 后，相对机器码相同的回编对照平均省 0.11 µs | 保留为等待位置的调度用例，收益较小，暂不推广固定阈值 |
+git fetch https://github.com/Liang-jianhao97/aiter.git jianlian/flashkda-k2-c
+git checkout FETCH_HEAD -- op_tests/op_benchmarks/triton/flashkda_k2_c
+```
 
-本文分析 [ROCm/aiter `939889a` 的 K2_C](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L934-L1285)。第 2 节以**上游原版**为基线，第 3 节以**已应用 Copy304+B 的版本**为基线。第 5 节单独报告完整前向时间。[测试脚本](./bench.py) 在临时目录生成各个版本，不修改生产 kernel。
+不要直接在本分支上跑，它是从 2 月的 main 拉出来的，那时还没有 `flash_kda_k2.py`。
+
+跑测试：
+
+```bash
+export ROCR_VISIBLE_DEVICES=0   # 换成一张空闲的卡
+AITER_TRITON_ONLY=1 PYTHONPATH=$PWD \
+  python op_tests/op_benchmarks/triton/flashkda_k2_c/bench.py
+```
+
+[`bench.py`](./bench.py) 在临时目录里生成 Copy304 版的 kernel，不改 AITER 的文件。它先和原版逐字节比对输出，再让两个版本轮流跑 26 轮，最后打印时间、带宽和主循环一圈的指令顺序。每次跑出来的绝对值会差 1% 到 2%，看两个版本差多少就行。
 
 ## 1. K2_C 做什么，带宽怎样算
 
@@ -59,258 +97,108 @@ K1 先整理每个块的输入，K2_AB 再概括每段对历史状态的影响�
 | Copy304+B | 179.97150 µs | 763,363,328 ÷ 179.97150 ÷ 10⁶ = **4.242 TB/s** |
 | 换算目标 | 152.67267 µs | **5.000 TB/s**，还需节省 27.30 µs |
 
-### 1.2 为什么判断访存与同步值得优先排查
+## 2. Copy304 为什么快
 
-用**仅有 Copy304、尚未加 B** 的版本另做诊断。保持访存、地址计算、同步和寄存器分配，逐项移除矩阵指令。去掉计算的版本会产生错误数值，只用于判断哪些时间可以被别的工作覆盖。
+（1.1 节表里的 Copy304+B，是在 Copy304 上又加了一处小改动，只再快 1 µs 左右，本文不讲。）
 
-| 诊断对照 | 时间 µs | 观察 |
-| --- | ---: | --- |
-| Copy304 | 182.04 | 按张量大小计算为 4.193 TB/s，单独采集的 DRAM 读写量为 793.25 MB |
-| 去掉每轮全部 28 条 MFMA | 175.20 | 配对只省 6.90 µs，DRAM 读写量仍为 793.28 MB |
-| 等量线性读、加法和写回 | 146.89 | 达到 5.197 TB/s，省去了分段递推、同步和片上搬运 |
+### 2.1 原版每圈多了 3 个 barrier
 
-同样的读写规模可以超过 5 TB/s。去掉全部矩阵乘仍比 152.67 µs 慢约 22.5 µs，说明计算与访存已有大量重叠。这个四段形状对访存和同步敏感，现有证据不足以断言 HBM 已饱和。线性对照也不能当成所有形状的带宽上限。
+每个计算 CTA 独占一个 CU，8 个 wave 一起算。主循环走 64 圈，一圈算一个块。
 
-## 2. 改预取和调度边界，哪些收益能叠加
+从显存取数很慢，所以要提前取：第 `j` 圈算块 `j`，同时把块 `j+2` 的数据取进 LDS。LDS 是 CU 自带的一块快内存，8 个 wave 共用。K2_C 在里面开了 3 个槽轮着用，第 `j` 圈读槽 `j%3`，写槽 `(j+2)%3`。
 
-### 2.1 为什么既提前搬 kr，又推迟读 kr
+每个 wave 只取 1/8，用的时候却要完整的一份。所以圈首要有一个 barrier，等 8 个 wave 的数据都进了 LDS，再开始读。一圈只需要这一个。
 
-[主循环](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L1181-L1261)用三个 LDS 槽轮换。假设正在算第 5 块，当前读槽 2，第 6 块在槽 0，第 7 块预取到槽 1。两个改动操作的是不同块。
+多出来的 3 个，是 Triton 编译时加的。它按源码的顺序检查 LDS：同一块缓冲刚写过又要读，或者刚读过又要写，中间没有 barrier，就插一个。这里读和写的其实不是同一个槽，但 Triton 证明不了。`j` 要是非常大，`j+2` 会超出 32 位整数，余数就乱了，两个槽可能撞上。K2_C 的 `j` 最多几百，不会有这种事，可它不知道，只好加上。
 
-- **Copy304** 把第 7 块的 kr、inv 和 gt、kd 一起从全局内存搬入 LDS。第 5 块求解 U 时，这些读取已经可以进行。
-- **边界 B** 放在输出写回之后，约束第 5 块 kr 从 LDS 读入寄存器的时机。输出计算还用不到这份 kr，让它留在 LDS 可以缩短寄存器占用时间。
-
-![上半图给出单个 CTA 在 Gluon 中的预取位置，下半图对齐首条 MFMA 之前的全局读取与硬件同步。](./copy304-pipeline.svg)
-
-[预取掩码](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L151-L199)的 1 表示 gt、kd，2 表示 kr、inv，4 表示 V、qd、Mqk，8 表示提交这一组复制。名称中的 304 依次表示三个位置搬运的掩码。最后一次实参仍为 `12 = 4 + 8`。
-
-**源码与 ISA 要分开看。** 上游原版前四条读已经都排在第一条 MFMA 之前。Copy304 让第 3、4 条从循环内第 68、75 号提前到第 42、47 号，第一条 MFMA 前的 `s_barrier` 从 3 条减少到 2 条。合并预取同时改变了指令间距和同步，无法把全部收益归给其中一项。
-
-### 2.2 单项和组合放在同一批比较
-
-下表每行只改 K2_C，独立运行 26 轮。A 在求完 U 后约束调度，B 在当前块 kr 读取前约束调度。`Wave3` 把 `waves_per_eu` 从 2 调至 3，用于影响编译器的资源分配。实际驻留仍受 114 KiB LDS 等条件限制。
-
-| 独立 K2_C | VGPR | 时间 µs | 有效带宽 TB/s | 配对降幅 | 胜轮 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 原版 | 182 | 202.62 | 3.767 | — | — |
-| Wave3 | 156 | 193.15 | 3.952 | 4.55% | 26/26 |
-| A | 136 | 195.31 | 3.908 | 3.64% | 26/26 |
-| B | 156 | 183.42 | 4.162 | 9.24% | 26/26 |
-| A+B | 134 | 181.35 | 4.209 | 10.48% | 26/26 |
-| Wave3+A+B | 138 | 180.66 | 4.225 | 10.79% | 26/26 |
-| Copy304 | 178 | 181.33 | 4.210 | 10.39% | 26/26 |
-| Copy304+A | 138 | 181.42 | 4.208 | 10.42% | 26/26 |
-| Copy304+B | 138 | 179.97 | 4.242 | 11.20% | 26/26 |
-| Copy304+A+B | 136 | 180.83 | 4.221 | 10.70% | 26/26 |
-| Copy304+Wave3+A+B | 136 | 180.34 | 4.233 | 10.87% | 26/26 |
-
-**在 Copy304 上再加 B，配对节省 1.17 µs，25/26 轮更快。** 在 A+B 上换用 Copy304+B，节省 1.37 µs，26/26 轮更快。B 单独的 9.24% 与 Copy304 单独的 10.39% 有明显重叠。把 A、B 和 Wave3 全部叠上去也没有刷新本批最佳记录。
-
-<details>
-<summary>展开看 16 条 kr 转置读被安排在第几条 MFMA 后面</summary>
-
-每个 wave 每轮有 28 条 MFMA。下表数字表示某条指令之前已经排了多少条 MFMA。按 LDS 偏移只统计 kr 对应的 16 条 `ds_read_b64_tr_b16`，另两条转置读不计入。
-
-| 版本 | 首条 kr | 末条 kr | 前 20 条 MFMA 完成前已排入的 kr | 7 条全局读的位置 |
-| --- | ---: | ---: | ---: | --- |
-| 原版 | 9 | 19 | 16 | 0 0 0 0 20 20 20 |
-| B | 20 | 23 | 0 | 0 0 0 0 23 23 23 |
-| Copy304 | 7 | 19 | 16 | 0 0 0 0 21 21 21 |
-| Copy304+B | 20 | 23 | 0 | 0 0 0 0 23 23 23 |
-
-Copy304 单独使用时，当前块的 16 条 kr 读取仍全部排在第 20 条 MFMA 完成前，已经取得大部分加速。B 加入后 VGPR 从 178 减到 138。这两项分别改善了预取组织和寄存器生存期，不能用 VGPR 数量单独预测速度。
-
-</details>
-
-## 3. 在机器指令里定位等待
-
-### 3.1 八个 wave 同时抵达，为什么不适合再人为错开
-
-本节从 **Copy304+B** 继续手调寄存器分配后的机器中间表示（MIR）。每个 wave 每轮执行 7 条直写 LDS 的 `buffer_load`，其中 4 条 `dwordx4` 和 3 条 `dword`。块首搬 gt、kd、kr、inv，块尾搬 V、qd、Mqk。每条全宽 `dwordx4` 在 64 个 lane 全开时读 `64 × 16 B = 1 KiB`，8 个 wave 共 8 KiB，恰好是一块 `[32,128]` 的 BF16 数据。
-
-Copy304+B 在尾部发出 O 的两条写指令后，先等 LDS 操作再做 CTA 同步。**同步后 8 个 wave 走到 V 加载的时间跨度只有 3 cycles，成功发射的跨度却有 1,317 cycles。** 以最早离开屏障为起点，64 cycles 内平均只有 4.80 个 wave 成功发出这条加载。
-
-```asm
-buffer_store_dwordx2 ...          // 当前块 O，共两条写
-buffer_store_dwordx2 ...
-s_waitcnt lgkmcnt(0)
-s_barrier
-buffer_load_dwordx4 ... lds      // 后续块 V
-...                              // 更新 m0，穿插打包乘法
-buffer_load_dwordx4 ... lds      // qd
-...
-buffer_load_dword ... lds        // Mqk
-```
-
-把 wave 按编号奇偶分组，奇数 wave 在 `s_barrier` 后执行额外延时，读写地址、宽度、数量和同步次序保持不变。浅蓝表示第一条 V 加载发射前的等待，深蓝竖线标出成功发射，绿色竖线是这个 wave 的最后一条 Mqk 发射。
-
-![同一 CU、SE 和迭代编号的三次 ATT 采样。大幅错峰后蓝色等待变短，但整组最后一条请求明显推迟。](./wave-stagger.svg)
-
-上图是单次迭代，下表是 464 组稳态迭代的平均值。前三列周期都以 ATT 记录计算。整组发完从最早释放屏障算到最后一个 wave 发出 Mqk。Δ 为独立 K2_C 候选减本批基准，负值更快。
-
-| 干预 | V 到达跨度 | V 平均 stall | 整组发完 | Δ A 批 µs | Δ B 批 µs |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Copy304+B | 3 | 559 | 1,650 | 基准 182.07 | 基准 181.23 |
-| 奇数 wave 延后约 515 cycles | 520 | 358 | 1,507 | −0.29 | +0.65 |
-| 奇数 wave 延后约 1,027 cycles | 1,032 | 206 | 1,649 | +7.71 | +9.18 |
-| 奇数 wave 延后约 2,050 cycles | 2,056 | 8 | 2,145 | +26.34 | +28.35 |
-| 全部 wave 一起延后约 512 cycles | 3 | 84 | 1,502 | +0.54 | +1.80 |
-
-轻度错峰在 A 批快了 26/32 轮，B 批只有 3/32 轮更快。大幅错峰让首条加载少等了 551 cycles，**最后一条加载反而晚了 495 cycles**。即使让所有 wave 同时延后，第一条的 stall 也会变小。这条指令的等待受前面尚未完成的访存影响。
-
-不用延时指令也做了两种对照。让一半 wave 先做已有的 5 条 `v_pk_mul_f32` 和 3 条 MFMA，平均到达时间错开约 129 cycles，A、B 两批分别慢 0.36 和 0.72 µs。另两批只改变半数 wave 的读取顺序，让 qd 或 Mqk 先于 V，均未稳定快过相同控制流下 V 在前的版本。
-
-### 3.2 RFIFO 满只有 0.16%，为什么地址接口停顿却有 38.91%？
-
-这两个比例来自 Copy304+B 的首批整核计数。**RFIFO 计的是请求队列满，地址接口计的是 TA 向 TCP 交付地址时遭到阻塞。** 地址合并、翻译和下游处理都有自己的接纳条件。某个环节暂时接不下新地址时，RFIFO 仍可能有空位。两列不能相减来归因，也不能把 38.91% 直接折算成可节省的时间。
-
-在复测中把下面四个事件放在同一遍性能计数器（PMC）采集里。UTCL1 是一级地址翻译缓存。“在途上限”记录其在途计数器饱和造成的停顿，“串行化”记录翻译请求需要依次处理造成的停顿。
-
-| 同一遍采集 | RFIFO 满 | TCP 地址停顿 | UTCL1 在途上限 | UTCL1 串行化 |
-| --- | ---: | ---: | ---: | ---: |
-| Copy304+B | 0.137% | 38.88% | 31.57% | 27.58% |
-| 尾部轻度错峰 | 0.123% | 38.49% | 31.10% | 27.07% |
-| 尾部大幅错峰 | 0.085% | 20.99% | 16.33% | 15.83% |
-| 仅错开块首四条 | 0.141% | 27.16% | 21.83% | 19.13% |
-| 写 O 前等待全部 VMEM 完成 | 0.067% | 13.90% | 8.68% | 9.67% |
-
-**仅错开块首时，RFIFO 满几乎没变，地址停顿下降了 11.72 个百分点。** 同期 UTCL1 在途饱和下降 9.74 个百分点。另一遍采样里，基准约 2,800 万次地址翻译请求中有 99.67% 命中，说明高命中率仍可能伴随在途并发限制。地址侧回压值得继续研究。各事件可能在同一周期重叠，整核 PMC 无法证明某个 wave 的某次等待由单一队列造成，也无法反推出队列深度。
-
-<details>
-<summary>展开看硬件事件、分母和等待转移的对照</summary>
-
-[MI350 计数器定义](https://rocm.docs.amd.com/en/latest/reference/gpu-arch/mi350-performance-counters.html)和[向量 L1 工作路径](https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/conceptual/cdna/vector-l1-cache.html)分别说明事件含义及各处理单元的位置。上表四列依次对应 `TCP_RFIFO_STALL_CYCLES`、`TCP_TCP_TA_ADDR_STALL_CYCLES`、`TCP_UTCL1_STALL_INFLIGHT_MAX`、`TCP_UTCL1_SERIALIZATION_STALL`。
-
-沿用同一设备的归一化方式，百分比为 `100 × 事件总数 ÷ (32 × GRBM_GUI_ACTIVE 总数)`。8 个 XCC 各启用 32 个 CU。大幅错峰后地址停顿累计值除以 256，从约 142,139 降至 79,301 cycles，确实减少了地址停顿。另采的 TCP 等待 L2 数据事件从 70.95% 变为 72.46%，没有同步下降。
-
-在写 O 前加 `vmcnt(0)`，尾部 V 的平均发射等待从 559 降到 13 cycles，但每轮 VMEM 等待从 4 涨至 1,502 cycles。该批次的独立时间由 181.36 升到 184.83 µs。提前排空使后续请求容易发射，也损失了计算与访存的重叠。
-
-</details>
-
-### 3.3 现有等待点还能怎样改
-
-在尾部屏障前补一个 VMEM 条件。后端将其与原有的 LDS 等待合并，最终仍是一条指令。
-
-```diff
-- s_waitcnt lgkmcnt(0)
-+ s_waitcnt vmcnt(2) lgkmcnt(0)
-  s_barrier
-  buffer_load_dwordx4 ... lds
-```
-
-`vmcnt(2)` 允许该计数器中保留最多两条未完成操作。它不会指定这两条操作的身份。另换三批输入，每批 48 轮，下表以候选减 Copy304+B 为 Δ，负值更快。
-
-| 尾部设置 | 配对平均 Δ µs | 95% 区间 µs | 相对空回编 Δ µs |
-| --- | ---: | ---: | ---: |
-| MIR 空回编，机器码相同 | −0.07 | −0.14 到 +0.01 | — |
-| vmcnt(1) | +3.92 | +3.81 到 +4.02 | — |
-| vmcnt(2) | −0.17 | −0.26 到 −0.08 | −0.11 |
-| vmcnt(3) | −0.18 | −0.27 到 −0.10 | −0.12 |
-
-阈值 2 和 3 有小幅改善，但相同机器码的对照也出现过单批 0.19 µs 的差异。这里只测了独立 K2_C。固定阈值的收益还需要跨形状和完整前向复核。
-
-## 4. 哪些改动可以落到 Gluon 源码
-
-### 4.1 合并预取，在读取当前块 kr 之前加入边界
-
-以下是 [K2_C 非归一化分支](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L1202-L1260)的核心改动，省略不相关的参数和分支。原有的 `wait_group(1)`、槽位计算和最后一次提交保持不变。
-
-```diff
-+from triton.experimental.gluon.language.amd.hint import sched_barrier
-
-     gl.amd.cdna4.async_copy.wait_group(1)
-     jn = gl.minimum(j + 2, n_chunks - 1)
-     nxt = (ws, ring, (j + 2) % 3, ws0 + jn, tok_base + jn * C, offs, tok_end)
--    _issue_chunk(*nxt, 0, H, V, C, True, 1)
-+    _issue_chunk(*nxt, 0, H, V, C, True, 3)
-
-     ...
-     big_u, h_op = _solve_u(h, kd_a, inv_a, b_v, MMA, True)
--    _issue_chunk(*nxt, 0, H, V, C, True, 2)
-     ...
-     o = _output(h_op, big_u, qd_a, mqk_a, MMA)
-     _store_o(...)
-
-+    sched_barrier()
-     kr_a = gl.amd.cdna4.async_copy.load_shared_relaxed(
-         s_kr.index(cur).permute((1, 0)), gl.DotOperandLayout(0, MMA, 8)
-     )
-     h = _update(h, kr_a, big_u, gt, MMA)
-     ...
-     _issue_chunk(*nxt, 0, H, V, C, True, 12)
-```
-
-Triton 3.9 中 Gluon 的 `sched_barrier()` 约束编译器如何跨边界排布指令。它没有增加一条让 CTA 中所有 wave 集合的硬件 `s_barrier`。要精确验证物理寄存器、已有等待的合并和特定机器指令之间的间距，仍需要查看后端生成的 ISA 或手调 MIR。
-
-### 4.2 哪些输入启用
-
-建议由[启动函数](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L1328-L1431)根据现有参数选择编译期分支。实验仅对固定长度、四段扫描、`B=1, T=8192, H=64, K=V=BW=128, C=32`、8 个 wave 和默认输出缓存的组合启用。要求没有初始状态、最终状态输出、分页、融合归一化或 checkpoint。其他路径保留原逻辑。四段基线已使用 `CM_OUT=""`，没有再把缓存策略算作一项收益。
-
-| 编译检查，按 (B,T,H) 记 | 命中专用分支 | 机器码检查 |
+| barrier | 在哪 | 为什么 |
 | --- | --- | --- |
-| (1,8192,64) | 是 | 可执行段与计时用 Copy304+B 逐字节相同 |
-| (1,8192,96)、(1,8192,32) | 否 | 分别与各自上游原版相同 |
-| (1,4096,64)、(2,4096,64) | 否 | 分别与各自上游原版相同 |
+| 第 1 个 | 圈首 | 必需 |
+| 第 2 个 | 取 kd 之后，读 kd 之前 | 刚写过 kd，又要读 kd |
+| 第 3 个 | 取 kr 和取 inv 之间 | SOLVE 刚读过 inv，又要写 inv |
+| 第 4 个 | 取 v 和取 qd 之间 | OUTPUT 刚读过 qd，又要写 qd |
 
-这项检查只覆盖列出的五组编译结果。改变 head 数可能切换分段策略、每 CTA 的 V 列数和 wave 数，不能直接沿用本文时延与带宽数据。
+SOLVE、OUTPUT、UPDATE 就是第 1 节图里的 ①、②、③。
 
-## 5. 放回 FlashKDA 前向后还剩多少收益
+### 2.2 Copy304 让其中两个变了
 
-保持 K1 和 K2_AB 的实现不变，只替换 K2_C。独立计时和前向使用不同批次。前向中的 K2_C 与整个前向也分别采集，避免在完整前向中插入额外计时事件。下表的 Δ 是每轮候选减原版后取中位数，降幅先逐轮计算再取中位数。
+![原版一圈有 4 个 barrier。Copy304 把取 kr、inv 提到圈首，第 3 个 barrier 没有了，第 4 个从 v 后面到了 v 前面。](./barriers.svg)
 
-| 计时范围 | 原版 µs | Copy304+B µs | 配对 Δ µs | 耗时降幅 | 胜轮 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 独立 K2_C | 202.62 | 179.97 | −22.74 | 11.20% | 26/26 |
-| 前向中的 K2_C，含扫描 | 205.02 | 176.39 | −28.64 | 13.97% | 24/24 |
-| 完整 FlashKDA 前向 | 503.68 | 481.84 | −21.63 | 4.29% | 24/24 |
+Copy304 把取 kr、inv 提到圈首，和 gt、kd 一起发。Triton 加的 barrier 跟着变了两处：
 
-**完整前向以实测的 21.63 µs 配对节省为准。** 单个 kernel 和完整前向有不同的计时边界、工作区复用和连续执行条件。两行的差额不能直接归给某个上游阶段。两个时间列分别取中位数，因此直接相减也可能与配对 Δ 不同。
+1. **第 3 个没有了。** 取 inv 到了圈首，这时还没有人读过 inv。
+2. **第 4 个从 v 后面到了 v 前面。** v 是先读后写的，原来有第 3 个 barrier 隔在中间。第 3 个没有了，Triton 就在取 v 之前加。
 
-已有 Copy304 时，再加 B 使前向中的 K2_C 额外节省 1.29 µs（24/24 轮胜），完整前向额外节省 0.94 µs（21/24 轮胜）。如果只准备验证一项改动，合并预取贡献了大部分收益。
+收益全在这两处。让取数留在原处，只动这两个 barrier，时间也一样：
 
-<details>
-<summary>展开 24 轮前向计时中位数（µs）</summary>
+| 改了什么 | 一圈几个 barrier | K2_C（µs） |
+| --- | ---: | ---: |
+| 原版 | 4 | 203 |
+| 只删第 3 个 barrier | 3 | 194 |
+| 只把第 4 个 barrier 挪到 v 前面 | 4 | 192 |
+| 上面两样都做 | 3 | 182 |
+| Copy304 | 3 | 182 |
 
-每列都保留 6 位小数。组合指 Copy304+B。每组计时范围内逐行做差即可复核。两组独立采集，不要跨组直接相减。
+想重跑这张表，在命令后面加上 `Base Drop3 Move4 Move4_Drop3 Copy304`。
 
-| 轮 | K2_C 原版 | K2_C 组合 | 前向原版 | 前向组合 |
-| --- | ---: | ---: | ---: | ---: |
-| 1 | 204.942003 | 176.281497 | 503.943503 | 480.183005 |
-| 2 | 205.241494 | 176.720999 | 505.263001 | 481.523007 |
-| 3 | 205.920994 | 176.081002 | 503.964007 | 482.343495 |
-| 4 | 204.562001 | 176.521003 | 503.443986 | 481.603995 |
-| 5 | 204.801500 | 176.081002 | 503.042996 | 481.823489 |
-| 6 | 204.800993 | 176.261500 | 502.943009 | 481.602997 |
-| 7 | 204.441004 | 176.481500 | 502.263486 | 481.822997 |
-| 8 | 204.761498 | 176.481001 | 503.964007 | 480.823502 |
-| 9 | 205.021501 | 176.400997 | 502.683997 | 482.283503 |
-| 10 | 204.881005 | 176.280998 | 503.023505 | 481.863514 |
-| 11 | 205.141999 | 176.221006 | 504.563481 | 483.803511 |
-| 12 | 204.562001 | 176.581495 | 503.563493 | 482.722998 |
-| 13 | 205.661997 | 176.042005 | 503.844023 | 482.463494 |
-| 14 | 206.461996 | 176.541500 | 503.343999 | 480.983511 |
-| 15 | 204.700999 | 175.861001 | 503.022999 | 480.623007 |
-| 16 | 204.740994 | 176.560998 | 502.163500 | 482.262999 |
-| 17 | 205.621503 | 176.241003 | 505.483508 | 481.023505 |
-| 18 | 205.021501 | 175.960995 | 503.163487 | 481.582999 |
-| 19 | 205.121495 | 176.720999 | 503.183007 | 482.503012 |
-| 20 | 205.181502 | 176.381499 | 504.164010 | 481.983006 |
-| 21 | 205.201998 | 176.241495 | 505.383492 | 482.243508 |
-| 22 | 204.861499 | 176.541500 | 503.803998 | 480.803505 |
-| 23 | 205.081001 | 176.502004 | 505.163491 | 482.043490 |
-| 24 | 205.141000 | 176.401004 | 504.123002 | 482.483506 |
+### 2.3 这两个 barrier 为什么费时间
 
-</details>
+**第 3 个让所有的头都慢。** LLVM 又排了一次序，把取 kr、inv 连同中间的 barrier 都放到了 SOLVE 前面。于是 8 个 wave 在开算之前要多等一次，排在这个 barrier 前面的 LDS 读也得先做完。一圈里的第一条矩阵乘，原版到第 1,948 个 cycle 才发出去，Copy304 是第 1,094 个。
 
-## 6. 测试参数与复核方法
+**第 4 个让 17 个头掉队。** 8 个 wave 有先有后。原版的 barrier 在取 v 之后，快的 wave 写完自己那份 O，马上去取 v，慢的还在写，写和取就混在了一起。O 写得很碎，一个 wave 一行只写 32 字节，下一行在 16 KB 以外，每一行都要在 L1 里占一格。8 个 wave 一圈写 256 行，L1 一共也只有 256 格，夹在中间的取数只能等。Copy304 的 barrier 在取 v 之前，8 个 wave 都写完了才开始取。
 
-| 项目 | 实验设置 |
-| --- | --- |
-| 输入 | [AITER benchmark 的 `_make_inputs`](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/op_tests/op_benchmarks/triton/bench_flash_kda.py#L122-L146)，固定长度，`lower_bound=-5`，默认四段 |
-| 启动 | `grid=(512,)`，每 CTA 8 个 wave × 64 线程，`waves_per_eu=2`，LDS 116,736 B。原版 182 VGPR，Copy304+B 138 VGPR，均无 spill |
-| 随机种子 | 源码独立 1800–1807，前向 3640–3647。MIR 错峰两批起始种子 2301、3019，等待复核 9082、1389、6697 |
+![64 个头各自的主循环时间。原版有 17 个头掉队，最慢的 CU 要 163 µs。Copy304 没有头掉队，最慢的 CU 是 150 µs。](./slow-heads.svg)
 
-1. **源码计时**使用 AITER `run_iters_rotate` 轮换 8 套地址。每轮每版预热 16 次，用 GPU event 测 64 次，取轮内中位数，再对各轮取中位数。随机初始化版本顺序，循环移位并正反交替。独立测试轮换输入、工作区、输出和标志，每次启动更新 epoch。完整前向轮换外部输入输出，内部工作区按原实现管理。
-2. **MIR 计时**单独使用 8 套地址，每轮打乱版本顺序，每版预热 16 次，测 48 次，取轮内均值。错峰实验每批 32 轮，表中列出配对均值。等待复核每批 48 轮，在批内按轮配对重采样 10,000 次，合并三批得到 95% 区间。没有按单次最快值选版本。
-3. **正确性**独立运行前用 NaN 覆盖待写输出，逐字节检查 `out` 和 `h_in`。前向检查输出。MIR 从寄存器分配后、`post-RA-hazard-rec` 前开始，统一还原回编引入的 8 条无关加法的编码或操作数顺序。空回编与 Copy304+B 的 `.text` 哈希一致，前缀为 `1ca4966e9e725`。
-4. **硬件采样**使用 `rocprofv3`，与性能计时分开。第 3 节的 ATT 取 CU 1 和 5、各 4 个 SE，每个位置保留 8 个完整计算 wave，每 wave 取 58 次稳态迭代。按[解码器定义](https://github.com/ROCm/rocm-systems/blob/develop/projects/rocprof-trace-decoder/include/rocprof_trace_decoder/trace_decoder_types.h)以 `time + stall` 表示成功发射，无法据此直接得到数据抵达 LDS 的时刻。PMC 覆盖含扫描的整次 K2_C，取最后 8 次轮换的中位数。DRAM 流量按 TCC 到 DRAM 的读、写 32 B 计数之和乘 32 B。
+图里原版有 17 个头掉队，每个比别的头多花 16.7 µs。kernel 要等最慢的 CU 做完才算结束，整个就跟着慢。换成 Copy304，只多花 6.4 µs，其他的头也快了 4 µs。掉队的总是这几个头，和 O 的地址有关：把 O 往后挪 256 字节，掉队的就换成另一批。
+
+（这张图每次跑之前先歇 30 毫秒，GPU 不降频，所以差距比上面那张表小。）
+
+### 2.4 换一个 Triton 会怎样
+
+同一份 AITER 源码，换几个 Triton 编译：
+
+| Triton | 原版一圈几个 barrier | 原版（µs） | Copy304（µs） |
+| --- | ---: | ---: | ---: |
+| 3.8.0，AITER 以前用的 | 1 | 185 | 186 |
+| 官方 3.9.0 | 1 | 185 | 186 |
+| 上游 main（`0df16931`） | 1 | 190 | 191 |
+| AMD 3.9.0，AITER 现在用的 | 4 | 203 | 182 |
+
+只有 AITER 现在用的这个会多加 barrier。它带了一条[上游还没有合入的规则](https://github.com/triton-lang/triton/pull/12286)，就是 2.1 节说的，怕 `j+2` 溢出。AITER 在 11 月 23 日[从 3.8.0 升到了它](https://github.com/ROCm/aiter/pull/8266)，K2_C 就从 185 µs 变成了 203 µs。Copy304 主要是把这部分时间拿回来。
+
+别的 Triton 不多加 barrier，Copy304 也就没有收益。
+
+## 3. 代码怎么改
+
+改 [`flash_kda_k2.py`](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L1202-L1260) 里 K2_C 的主循环，一共两处：
+
+```diff
+diff --git a/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py b/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py
+--- a/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py
++++ b/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py
+@@ -1206,5 +1206,5 @@ def k2_c_gluon(
+             jn = gl.minimum(j + 2, n_chunks - 1)
+             nxt = (ws, ring, (j + 2) % 3, ws0 + jn, tok_base + jn * C, offs, tok_end)
+-            _issue_chunk(*nxt, 0, H, V, C, True, 1)
++            _issue_chunk(*nxt, 0, H, V, C, True, 3)
+ 
+         t0 = tok_base + j * C
+@@ -1224,6 +1224,4 @@ def k2_c_gluon(
+         # projection to keep the next state and kr out of registers meanwhile.
+         big_u, h_op = _solve_u(h, kd_a, inv_a, b_v, MMA, True)
+-        if not NORM:
+-            _issue_chunk(*nxt, 0, H, V, C, True, 2)
+         qd_a = gl.amd.cdna4.async_copy.load_shared_relaxed(
+             s_qd.index(cur), gl.DotOperandLayout(0, MMA, 8)
+```
+
+`_issue_chunk` 负责取数，最后一个参数是掩码，说明这次取哪几样：
+
+| 掩码 | 取什么 |
+| ---: | --- |
+| 1 | gt、kd |
+| 2 | kr、inv |
+| 4 | v、qd、mqk |
+| 8 | 不取数，把前面取的记成一组 |
+
+原版一圈调用三次，依次取 1、2、4。改完是 3、0、4，所以叫 Copy304：第一次把 kr、inv 一起取了，中间那次没有东西可取，直接删掉，最后一次不变，还是 12，也就是 4 加 8。
