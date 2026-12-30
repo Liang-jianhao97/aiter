@@ -1,5 +1,13 @@
 # FlashKDA K2_C 的带宽与指令调度
 
+**复现独立 K2_C（第 2.2 节）**　在本分支的仓库根目录执行，比较 `Base` 和 `Copy304_B` 两行。脚本轮换 8 套输入，配对测量 26 轮。
+
+```bash
+AITER_TRITON_ONLY=1 python op_tests/op_benchmarks/triton/flashkda_k2_c/bench.py
+```
+
+**实测环境**　单卡 AMD Instinct MI350X（`gfx950`，256 CU，未锁频），ROCm 7.2.4，Python 3.12.3，PyTorch `2.10.0+rocm7.2.4.git3d3aa833`，Triton / Gluon `3.9.0+amd.rocm7.2.0.gitf1bf9132`。请确保 Python 导入的是 [ROCm/aiter `939889a`](https://github.com/ROCm/aiter/tree/939889a08180ac4ec351e2ec5709974dd32cce28)。
+
 **在 gfx950 上，四段 `k2_c_gluon` 的主要收益来自重新安排预取。** 对于 `B=1, T=8192, H=64`，Gluon 源码版 `Copy304+B` 将独立 K2_C 从 **202.62 µs 降至 179.97 µs**，输入输出有效带宽从 **3.77 提高到 4.24 TB/s**。只替换 K2_C，完整 FlashKDA 前向的配对耗时下降 **4.29%**。
 
 | 要做的决定 | 实测结果 | 建议 |
@@ -8,7 +16,7 @@
 | 要不要让 8 个 wave 错开发射 | 大幅错峰让首条 V 加载的平均等待从 559 降至 8 cycles，单核却慢了 26–28 µs | 保留原来的 wave 发射方式，用整组最后一条发射和单核计时判断收益 |
 | 哪个问题值得继续交给 LLVM | 尾部已有的 LDS 等待合并 `vmcnt(2)` 后，相对机器码相同的回编对照平均省 0.11 µs | 保留为等待位置的调度用例，收益较小，暂不推广固定阈值 |
 
-本文分析 [ROCm/aiter `939889a` 的 K2_C](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L934-L1285)。第 2 节以**上游原版**为基线，第 3 节以**已应用 Copy304+B 的版本**为基线。第 5 节单独报告完整前向时间。本目录只提供分析记录和示意图，未更改生产 kernel。
+本文分析 [ROCm/aiter `939889a` 的 K2_C](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L934-L1285)。第 2 节以**上游原版**为基线，第 3 节以**已应用 Copy304+B 的版本**为基线。第 5 节单独报告完整前向时间。[测试脚本](./bench.py) 在临时目录生成各个版本，不修改生产 kernel。
 
 ## 1. K2_C 做什么，带宽怎样算
 
@@ -294,12 +302,10 @@ Triton 3.9 中 Gluon 的 `sched_barrier()` 约束编译器如何跨边界排布�
 
 </details>
 
-## 6. 测试环境与复核方法
+## 6. 测试参数与复核方法
 
 | 项目 | 实验设置 |
 | --- | --- |
-| 硬件 | 单卡 AMD Instinct MI350X，`gfx950`，256 CU，未锁频 |
-| 软件 | ROCm 7.2.4，PyTorch `2.10.0+rocm7.2.4.git3d3aa833`，Triton / Gluon 3.9.0，AITER `939889a` |
 | 输入 | [AITER benchmark 的 `_make_inputs`](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/op_tests/op_benchmarks/triton/bench_flash_kda.py#L122-L146)，固定长度，`lower_bound=-5`，默认四段 |
 | 启动 | `grid=(512,)`，每 CTA 8 个 wave × 64 线程，`waves_per_eu=2`，LDS 116,736 B。原版 182 VGPR，Copy304+B 138 VGPR，均无 spill |
 | 随机种子 | 源码独立 1800–1807，前向 3640–3647。MIR 错峰两批起始种子 2301、3019，等待复核 9082、1389、6697 |
