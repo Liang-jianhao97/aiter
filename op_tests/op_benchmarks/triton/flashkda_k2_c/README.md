@@ -18,43 +18,74 @@ K2_C 是 FlashKDA 在 prefill 里跑的最后一个 kernel。Copy304 只改它�
 
 ## 复现环境和命令
 
+只用 [ROCm/aiter](https://github.com/ROCm/aiter) 自己的代码就能复现，不需要本仓库。
+
 | 项目 | 版本 |
 | --- | --- |
 | GPU | AMD Instinct MI350X（`gfx950`，256 CU），单卡，未锁频 |
 | Docker 镜像 | `rocm/pytorch:rocm7.2.4_ubuntu24.04_py3.12_pytorch_release_2.10.0` |
 | PyTorch | `2.10.0+rocm7.2.4.git3d3aa833`，Python 3.12.3 |
 | Triton / Gluon | `3.9.0+amd.rocm7.2.0.git24d5394c`，用 AITER 自带的脚本安装 |
-| AITER | [`939889a`](https://github.com/ROCm/aiter/tree/939889a08180ac4ec351e2ec5709974dd32cce28) |
+| AITER | main，[`92adfea`](https://github.com/ROCm/aiter/tree/92adfea6859035a1573f83e042eb65f7b924729f)（2026-12-30） |
 
-先起一个容器：
+先起一个容器，装好 AITER 和 Triton：
 
 ```bash
 docker run -it --rm --device /dev/kfd --device /dev/dri --ipc host \
   rocm/pytorch:rocm7.2.4_ubuntu24.04_py3.12_pytorch_release_2.10.0 bash
-```
 
-在容器里装好 AITER 和 Triton，再从本分支取出这个目录：
-
-```bash
 git clone https://github.com/ROCm/aiter.git && cd aiter
-git checkout 939889a08180ac4ec351e2ec5709974dd32cce28
+git checkout 92adfea6859035a1573f83e042eb65f7b924729f
 bash .github/scripts/install_triton.sh
-
-git fetch https://github.com/Liang-jianhao97/aiter.git jianlian/flashkda-k2-c
-git checkout FETCH_HEAD -- op_tests/op_benchmarks/triton/flashkda_k2_c
 ```
 
-不要直接在本分支上跑，它是从 2 月的 main 拉出来的，那时还没有 `flash_kda_k2.py`。
-
-跑测试：
+AITER 自带的 `bench_flash_kda.py` 会跑整个前向，用 `rocprofv3` 看里面每个 kernel 的时间：
 
 ```bash
 export ROCR_VISIBLE_DEVICES=0   # 换成一张空闲的卡
+run() {
+  rocprofv3 --kernel-trace --summary -u usec -d /tmp/prof -- \
+    python op_tests/op_benchmarks/triton/bench_flash_kda.py --shape 1 8192 64 128 128 \
+    2>&1 | grep '| k[12]_' | tr -s ' ' | cut -d '|' -f 2,4,6
+}
+run   # 原版
+```
+
+打印的三列是 kernel 名、调用次数、平均时间（µs，`1.957e+02` 就是 195.7）。再改成 Copy304，重跑一次：
+
+```bash
+sed -i '1209s/True, 1)/True, 3)/; 1227,1228d' \
+  aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py
+git diff   # 应该和第 3 节的改动一样
+run   # Copy304
+```
+
+看 `k2_c_gluon` 那一行：
+
+| | 原版（µs） | Copy304（µs） | 快了 |
+| --- | ---: | ---: | ---: |
+| `k2_c_gluon` | 195.7 | 167.8 | 14% |
+
+这是 K2_C 在整个前向里的时间，它前面还有 K1 和 K2_AB，所以和开头表里单独跑的数不一样。`k1_prepare_gluon` 那一行会慢 6 到 14 µs，原因没有查，所以整个前向省不到 28 µs，以开头表里的 21 µs 为准。
+
+开头和后面几节的数是在 [`939889a`](https://github.com/ROCm/aiter/tree/939889a08180ac4ec351e2ec5709974dd32cce28) 上量的，K2_C 的主循环从那时到现在没有变过。
+
+<details>
+<summary>可选：单独测 K2_C，并比对输出</summary>
+
+本目录的 [`bench.py`](./bench.py) 只跑 K2_C 这一个 kernel。它先和原版逐字节比对输出，再让各个版本轮流跑 26 轮，最后打印时间、带宽和主循环一圈的指令顺序。它在临时目录里生成 Copy304，所以先把上面的改动撤掉：
+
+```bash
+git checkout -- aiter
+git fetch https://github.com/Liang-jianhao97/aiter.git jianlian/flashkda-k2-c
+git checkout FETCH_HEAD -- op_tests/op_benchmarks/triton/flashkda_k2_c
 AITER_TRITON_ONLY=1 PYTHONPATH=$PWD \
   python op_tests/op_benchmarks/triton/flashkda_k2_c/bench.py
 ```
 
-[`bench.py`](./bench.py) 在临时目录里生成 Copy304 版的 kernel，不改 AITER 的文件。它先和原版逐字节比对输出，再让两个版本轮流跑 26 轮，最后打印时间、带宽和主循环一圈的指令顺序。每次跑出来的绝对值会差 1% 到 2%，看两个版本差多少就行。
+在后面加上 `Base Drop3 Move4 Move4_Drop3 Copy304`，就是 [2.2 节](#22-copy304-让其中两个变了)的那张表。
+
+</details>
 
 ## 1. K2_C 做什么，带宽怎样算
 
@@ -139,8 +170,6 @@ Copy304 把取 kr、inv 提到圈首，和 gt、kd 一起发。Triton 加的 bar
 | 上面两样都做 | 3 | 182 |
 | Copy304 | 3 | 182 |
 
-想重跑这张表，在命令后面加上 `Base Drop3 Move4 Move4_Drop3 Copy304`。
-
 ### 2.3 这两个 barrier 为什么费时间
 
 **第 3 个让所有的头都慢。** LLVM 又排了一次序，把取 kr、inv 连同中间的 barrier 都放到了 SOLVE 前面。于是 8 个 wave 在开算之前要多等一次，排在这个 barrier 前面的 LDS 读也得先做完。一圈里的第一条矩阵乘，原版到第 1,948 个 cycle 才发出去，Copy304 是第 1,094 个。
@@ -170,20 +199,20 @@ Copy304 把取 kr、inv 提到圈首，和 gt、kd 一起发。Triton 加的 bar
 
 ## 3. 代码怎么改
 
-改 [`flash_kda_k2.py`](https://github.com/ROCm/aiter/blob/939889a08180ac4ec351e2ec5709974dd32cce28/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L1202-L1260) 里 K2_C 的主循环，一共两处：
+改 [`flash_kda_k2.py`](https://github.com/ROCm/aiter/blob/92adfea6859035a1573f83e042eb65f7b924729f/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py#L1203-L1261) 里 K2_C 的主循环，一共两处：
 
 ```diff
 diff --git a/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py b/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py
 --- a/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py
 +++ b/aiter/ops/triton/_gluon_kernels/gfx950/kimi_delta_attn/flash_kda_k2.py
-@@ -1206,5 +1206,5 @@ def k2_c_gluon(
+@@ -1207,5 +1207,5 @@ def k2_c_gluon(
              jn = gl.minimum(j + 2, n_chunks - 1)
              nxt = (ws, ring, (j + 2) % 3, ws0 + jn, tok_base + jn * C, offs, tok_end)
 -            _issue_chunk(*nxt, 0, H, V, C, True, 1)
 +            _issue_chunk(*nxt, 0, H, V, C, True, 3)
  
          t0 = tok_base + j * C
-@@ -1224,6 +1224,4 @@ def k2_c_gluon(
+@@ -1225,6 +1225,4 @@ def k2_c_gluon(
          # projection to keep the next state and kr out of registers meanwhile.
          big_u, h_op = _solve_u(h, kd_a, inv_a, b_v, MMA, True)
 -        if not NORM:

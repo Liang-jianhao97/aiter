@@ -34,7 +34,7 @@ from aiter.test_common import run_iters_rotate
 
 SEED, COPIES, ROUNDS, WARMUP, REPEAT = 1800, 8, 26, 16, 64
 IO_BYTES = 728 * 1024**2
-SOURCE_SHA256 = "ca4efe6688453ffa25804fd8139f209c2f030b68cc484ece440ced6378f607aa"
+SOURCE_SHA256 = "e224a06a14fb6063f4e9283a29096b9a2e01597fc1ea768330c1158ca25fccfd"
 
 COPY = "            _issue_chunk(*nxt, 0, H, V, C, True, {})\n"
 EDITS = {
@@ -224,7 +224,7 @@ def main():
     cases = sys.argv[1:] or ["Base", "Copy304"]
     source = Path(k2.__file__).read_text()
     if hashlib.sha256(source.encode()).hexdigest() != SOURCE_SHA256:
-        print("note: flash_kda_k2.py is not the one from ROCm/aiter 939889a")
+        print("note: flash_kda_k2.py is not the one from ROCm/aiter 92adfea")
     gluon = fk.AITER_FDA_USE_GLUON_K1 and fk.AITER_FDA_USE_GLUON_K2
     if fk.DEVICE_ARCH != "gfx950" or not gluon:
         raise RuntimeError("Expected gfx950 with both Gluon kernels enabled")
